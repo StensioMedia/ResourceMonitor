@@ -12,13 +12,15 @@ following third-party components.
   The fonts are embedded in `ResourceMonitor.exe` and loaded privately by the
   program; nothing is installed in Windows.
 
-## PawnIO modules – `IntelMSR.bin`
+## PawnIO modules – `IntelMSR.bin` and `AMDFamily17.bin`
 
 - Copyright (C) 2025 namazso – https://github.com/namazso/PawnIO.Modules
 - License: GNU Lesser General Public License 2.1 or later – see
   `third_party/pawnio/COPYING`
 - Shipped unmodified (signed binary from the official release). Source code:
   https://github.com/namazso/PawnIO.Modules
+
+The unmodified AMD module comes from PawnIO.Modules release 0.2.12 and uses the same LGPL license text.
 
 ## PawnIO driver
 

@@ -13,7 +13,7 @@ try {
 
     $stage = New-Item -ItemType Directory -Path ("build/portable-" + [guid]::NewGuid())
     try {
-        Copy-Item dist/ResourceMonitor.exe, third_party/pawnio/IntelMSR.bin, THIRD_PARTY_NOTICES.md $stage
+        Copy-Item dist/ResourceMonitor.exe, third_party/pawnio/IntelMSR.bin, third_party/pawnio/AMDFamily17.bin, THIRD_PARTY_NOTICES.md $stage
         Copy-Item LICENSE "$stage/LICENSE.txt"
         Copy-Item src/fonts/OFL.txt "$stage/OFL-Barlow.txt"
         Copy-Item third_party/pawnio/COPYING "$stage/COPYING-PawnIO-modules.txt"

@@ -54,6 +54,7 @@
 #include <windns.h>
 #include <intrin.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stddef.h>
 #include <math.h>
 #include <wchar.h>
@@ -165,11 +166,26 @@ static void module_path(WCHAR *out, const WCHAR *name)
     out[MAX_PATH - 1] = 0;
 }
 
-static BOOL cpu_is_intel(void)
+enum TemperatureCpu { CPU_OTHER, CPU_INTEL, CPU_AMD_ZEN };
+
+static enum TemperatureCpu temperature_cpu(void)
 {
     int r[4];
     __cpuid(r, 0);
-    return r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E;   /* "GenuineIntel" */
+    if (r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E) return CPU_INTEL;
+    if (r[1] != 0x68747541 || r[3] != 0x69746E65 || r[2] != 0x444D4163) return CPU_OTHER;
+    __cpuid(r, 1);
+    unsigned int id = (unsigned int)r[0];
+    unsigned int family = (id >> 8) & 15;
+    if (family == 15) family += (id >> 20) & 255;
+    return family == 0x17 || family == 0x19 ? CPU_AMD_ZEN : CPU_OTHER;
+}
+
+static const WCHAR *temperature_module(enum TemperatureCpu cpu)
+{
+    if (cpu == CPU_INTEL) return L"IntelMSR.bin";
+    if (cpu == CPU_AMD_ZEN) return L"AMDFamily17.bin";
+    return NULL;
 }
 
 /* Diagnoslogg bredvid exe-filen (diagnos.txt). Avstängd i vanliga byggen – bygg med -DRM_DIAG
@@ -218,8 +234,10 @@ static BOOL pawnio_installed(void)
 static BOOL pawnio_ready(void)
 {
     WCHAR mod[MAX_PATH];
-    module_path(mod, L"IntelMSR.bin");
-    return cpu_is_intel() && pawnio_installed() && file_exists(mod);
+    const WCHAR *module = temperature_module(temperature_cpu());
+    if (!module) return FALSE;
+    module_path(mod, module);
+    return pawnio_installed() && file_exists(mod);
 }
 
 /* Kort status för högerklicksmenyn */
@@ -544,6 +562,8 @@ static BOOL nv_init(void)
 }
 
 /* Mättråd för CPU, RAM, GPU, nätverk och kärnor – en gång i sekunden. */
+static double gpu_fallback_load(BOOL enabled);
+
 static DWORD WINAPI sampler_thread(LPVOID unused)
 {
     (void)unused;
@@ -574,7 +594,8 @@ static DWORD WINAPI sampler_thread(LPVOID unused)
             unsigned int t;
             BOOL okU = p_nvmlGetUtil(g_nvDev, &u) == 0;
             BOOL okT = p_nvmlGetTemp(g_nvDev, 0 /* NVML_TEMPERATURE_GPU */, &t) == 0;
-            put(&g_gpuLoad, okU ? (double)u.gpu : NAN);
+            if (okU) gpu_fallback_load(FALSE);
+            put(&g_gpuLoad, okU ? (double)u.gpu : gpu_fallback_load(TRUE));
             put(&g_gpuTemp, okT ? (double)t : NAN);
             if (!okU && !okT && ++nvFails >= 5) {   /* t.ex. efter en drivrutinsomstart */
                 g_nvOk = FALSE;
@@ -583,7 +604,7 @@ static DWORD WINAPI sampler_thread(LPVOID unused)
                 nvFails = 0;
             }
         } else {
-            put(&g_gpuLoad, NAN);
+            put(&g_gpuLoad, gpu_fallback_load(TRUE));
             put(&g_gpuTemp, NAN);
         }
     }
@@ -769,20 +790,92 @@ static void ram_detail_sample(RamDetail *d)
 
 /* GPU-last per process: samma PDH-räknare som Aktivitetshanteraren ("GPU Engine"). Instanserna
    heter "pid_1234_luid_..._eng_0_engtype_3D"; en process last = dess mest belastade motor. */
-static PDH_HQUERY   g_engQ;
-static PDH_HCOUNTER g_engC;
-static int          g_engSamples;
-static BYTE        *g_engBuf;
-static DWORD        g_engBufLen;
+typedef struct {
+    PDH_HQUERY query;
+    PDH_HCOUNTER counter;
+    int samples;
+    BYTE *buffer;
+    DWORD capacity;
+} GpuEngineQuery;
 
-static void gpu_eng_close(void)
+static GpuEngineQuery g_detailEngines;  /* owned by detail_thread */
+
+static void gpu_eng_close(GpuEngineQuery *q)
 {
-    if (g_engQ) PdhCloseQuery(g_engQ);
-    g_engQ = NULL;
-    g_engSamples = 0;
-    if (g_engBuf) HeapFree(GetProcessHeap(), 0, g_engBuf);
-    g_engBuf = NULL;
-    g_engBufLen = 0;
+    if (q->query) PdhCloseQuery(q->query);
+    if (q->buffer) HeapFree(GetProcessHeap(), 0, q->buffer);
+    ZeroMemory(q, sizeof *q);
+}
+
+static const PDH_FMT_COUNTERVALUE_ITEM_W *gpu_engine_values(GpuEngineQuery *q, DWORD *count)
+{
+    *count = 0;
+    if (!q->query) {
+        if (PdhOpenQueryW(NULL, 0, &q->query) != ERROR_SUCCESS) { q->query = NULL; return NULL; }
+        if (PdhAddEnglishCounterW(q->query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &q->counter) != ERROR_SUCCESS) {
+            gpu_eng_close(q);
+            return NULL;
+        }
+    }
+    if (PdhCollectQueryData(q->query) != ERROR_SUCCESS) { gpu_eng_close(q); return NULL; }
+    if (q->samples < 2) q->samples++;
+    if (q->samples < 2) return NULL;
+    DWORD size = q->capacity;
+    const DWORD format = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+    PDH_STATUS status = PdhGetFormattedCounterArrayW(q->counter, format, &size, count,
+                                                      (PPDH_FMT_COUNTERVALUE_ITEM_W)q->buffer);
+    if (status == (PDH_STATUS)PDH_MORE_DATA && size <= MAXDWORD - 16384) {
+        if (q->buffer) HeapFree(GetProcessHeap(), 0, q->buffer);
+        q->capacity = size + 16384;
+        q->buffer = HeapAlloc(GetProcessHeap(), 0, q->capacity);
+        if (!q->buffer) { q->capacity = 0; return NULL; }
+        size = q->capacity;
+        status = PdhGetFormattedCounterArrayW(q->counter, format, &size, count,
+                                              (PPDH_FMT_COUNTERVALUE_ITEM_W)q->buffer);
+    }
+    return status == ERROR_SUCCESS ? (PPDH_FMT_COUNTERVALUE_ITEM_W)q->buffer : NULL;
+}
+
+static double busiest_gpu_engine(const PDH_FMT_COUNTERVALUE_ITEM_W *items, DWORD count)
+{
+    typedef struct { const WCHAR *key; size_t length; double total; } Engine;
+    if (!count) return NAN;
+    Engine *engines = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(*engines));
+    if (!engines) return NAN;
+    DWORD used = 0;
+    double highest = 0;
+    for (DWORD i = 0; i < count; i++) {
+        const PDH_FMT_COUNTERVALUE *value = &items[i].FmtValue;
+        const WCHAR *name = items[i].szName;
+        if (!name || (value->CStatus != PDH_CSTATUS_VALID_DATA && value->CStatus != PDH_CSTATUS_NEW_DATA) ||
+            !isfinite(value->doubleValue) || value->doubleValue < 0) continue;
+        const WCHAR *luid = wcsstr(name, L"_luid_");
+        const WCHAR *phys = luid ? wcsstr(luid, L"_phys_") : NULL;
+        const WCHAR *engine = phys ? wcsstr(phys, L"_eng_") : NULL;
+        const WCHAR *end = engine ? wcsstr(engine, L"_engtype_") : NULL;
+        if (!end) continue;
+        size_t length = end - luid;
+        DWORD k = 0;
+        while (k < used && (engines[k].length != length || wcsncmp(engines[k].key, luid, length))) k++;
+        if (k == used) {
+            engines[k].key = luid;
+            engines[k].length = length;
+            used++;
+        }
+        engines[k].total += value->doubleValue;
+        if (engines[k].total > highest) highest = engines[k].total;
+    }
+    HeapFree(GetProcessHeap(), 0, engines);
+    return used ? fmin(highest, 100.0) : NAN;
+}
+
+static double gpu_fallback_load(BOOL enabled)
+{
+    static GpuEngineQuery query;  /* owned by sampler_thread */
+    if (!enabled) { gpu_eng_close(&query); return NAN; }
+    DWORD count;
+    const PDH_FMT_COUNTERVALUE_ITEM_W *items = gpu_engine_values(&query, &count);
+    return items ? busiest_gpu_engine(items, count) : NAN;
 }
 
 typedef struct { DWORD pid; double v; } PidLoad;
@@ -791,34 +884,9 @@ static PidLoad g_pidLoad[MAX_PIDS];
 
 static void gpu_top_sample(GpuDetail *d)
 {
-    if (!g_engQ) {
-        if (PdhOpenQueryW(NULL, 0, &g_engQ) != ERROR_SUCCESS) { g_engQ = NULL; d->topNA = TRUE; return; }
-        if (PdhAddEnglishCounterW(g_engQ, L"\\GPU Engine(*)\\Utilization Percentage", 0, &g_engC) != ERROR_SUCCESS) {
-            PdhCloseQuery(g_engQ);
-            g_engQ = NULL;
-            d->topNA = TRUE;
-            return;
-        }
-        g_engSamples = 0;
-    }
-    if (PdhCollectQueryData(g_engQ) != ERROR_SUCCESS) return;
-    if (++g_engSamples < 2) return;                 /* räknaren behöver två mätningar */
-
-    DWORD size = g_engBufLen, count = 0;
-    PDH_STATUS st = PdhGetFormattedCounterArrayW(g_engC, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &size, &count,
-                                                 (PPDH_FMT_COUNTERVALUE_ITEM_W)g_engBuf);
-    if (st == (PDH_STATUS)PDH_MORE_DATA) {
-        if (g_engBuf) HeapFree(GetProcessHeap(), 0, g_engBuf);
-        g_engBufLen = size + 16 * 1024;
-        g_engBuf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, g_engBufLen);
-        if (!g_engBuf) { g_engBufLen = 0; return; }
-        size = g_engBufLen;
-        st = PdhGetFormattedCounterArrayW(g_engC, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &size, &count,
-                                          (PPDH_FMT_COUNTERVALUE_ITEM_W)g_engBuf);
-    }
-    if (st != ERROR_SUCCESS) return;
-
-    const PDH_FMT_COUNTERVALUE_ITEM_W *it = (const PDH_FMT_COUNTERVALUE_ITEM_W *)g_engBuf;
+    DWORD count;
+    const PDH_FMT_COUNTERVALUE_ITEM_W *it = gpu_engine_values(&g_detailEngines, &count);
+    if (!it) { d->topNA = !g_detailEngines.query; return; }
     int np = 0;
     for (DWORD i = 0; i < count; i++) {
         const WCHAR *nm = it[i].szName;
@@ -886,6 +954,10 @@ static void gpu_detail_sample(GpuDetail *d)
             d->vramUsed = (double)m.used / GB_D;
             d->vramTotal = (double)m.total / GB_D;
         }
+    }
+    if (!d->nv) {
+        LONG load = get(&g_gpuLoad);
+        if (load != NOVAL) d->load = (int)((load + 5) / 10);
     }
     gpu_top_sample(d);
 #ifdef RM_TEST   /* testbygge: påhittade värden för att se layouten utan NVIDIA-kort */
@@ -1528,7 +1600,7 @@ static DWORD WINAPI detail_thread(LPVOID unused)
     for (;;) {
         LONG want = get(&g_detWant);
         if (want == 1 && prevWant != 1)
-            g_engSamples = 0;                         /* ny ruta: mät från nu, inte sedan förra gången */
+            g_detailEngines.samples = 0;                         /* ny ruta: mät från nu, inte sedan förra gången */
         if (want != 3 && prevWant == 3)
             net_etw_stop();                           /* nätverksloggningen körs bara medan rutan är öppen */
         if (want == 3 && prevWant != 3)
@@ -1558,10 +1630,10 @@ static DWORD WINAPI detail_thread(LPVOID unused)
             InterlockedIncrement(&g_detSeq);
         } else if (idleWait == 0) {          /* släpp PDH-frågan och minnet när rutorna är stängda */
             idleWait = INFINITE;
-            if (g_engQ) gpu_eng_close();
+            gpu_eng_close(&g_detailEngines);
             if (g_procBuf) { HeapFree(GetProcessHeap(), 0, g_procBuf); g_procBuf = NULL; g_procBufLen = 0; }
         }
-        DWORD timeout = want ? (want == 1 && g_engSamples == 1 ? 500 : 1000) : idleWait;
+        DWORD timeout = want ? (want == 1 && g_detailEngines.samples == 1 ? 500 : 1000) : idleWait;
         if (WaitForSingleObject(g_detEvent, timeout) == WAIT_TIMEOUT && !want)
             idleWait = 0;
     }
@@ -1582,12 +1654,12 @@ static HANDLE g_pio = INVALID_HANDLE_VALUE;
 #define MSR_IA32_TEMPERATURE_TARGET   0x1A2
 #define MSR_IA32_PACKAGE_THERM_STATUS 0x1B1
 
-static BOOL pio_read_msr(ULONG msr, ULONG64 *val)
+static BOOL pio_read_sensor(const char *function, ULONG sensor, ULONG64 *val)
 {
     BYTE in[32 + 8];
     ZeroMemory(in, sizeof in);
-    lstrcpynA((char *)in, "ioctl_read_msr", 32);
-    ULONG64 m = msr;
+    lstrcpynA((char *)in, function, 32);
+    ULONG64 m = sensor;
     memcpy(in + 32, &m, 8);
     ULONG64 out = 0;
     DWORD ret = 0;
@@ -1597,13 +1669,52 @@ static BOOL pio_read_msr(ULONG msr, ULONG64 *val)
     return TRUE;
 }
 
-static BOOL pawnio_open_intel(void)
+static BOOL pio_read_msr(ULONG msr, ULONG64 *val)
+{
+    return pio_read_sensor("ioctl_read_msr", msr, val);
+}
+
+/* Tctl includes SKU-specific cooling offsets on some first-generation parts.
+   The reported-temperature register and model corrections are also documented
+   by the Linux k10temp driver (drivers/hwmon/k10temp.c). */
+static double amd_die_offset(const char *brand)
+{
+    if (strstr(brand, "Ryzen 5 1600X") || strstr(brand, "Ryzen 7 1700X") ||
+        strstr(brand, "Ryzen 7 1800X")) return 20.0;
+    if (strstr(brand, "Ryzen 7 2700X")) return 10.0;
+    if (strstr(brand, "Ryzen Threadripper 19") || strstr(brand, "Ryzen Threadripper 29")) return 27.0;
+    return 0.0;
+}
+
+static double amd_temperature(ULONG reg, double offset)
+{
+    double temperature = (reg >> 21) * 0.125;
+    if ((reg & (1u << 19)) || (reg & 0x30000u) == 0x30000u) temperature -= 49.0;
+    return temperature - offset;
+}
+
+static double amd_cpu_offset(void)
+{
+    int regs[4];
+    char brand[49] = {0};
+    __cpuid(regs, 0x80000000u);
+    if ((unsigned int)regs[0] >= 0x80000004u) {
+        for (int i = 0; i < 3; i++) {
+            __cpuid(regs, 0x80000002u + i);
+            memcpy(brand + 16 * i, regs, 16);
+        }
+    }
+    return amd_die_offset(brand);
+}
+
+static BOOL pawnio_open(enum TemperatureCpu cpu)
 {
     WCHAR mod[MAX_PATH];
-    module_path(mod, L"IntelMSR.bin");
-    if (!cpu_is_intel()) { diag("PawnIO: inte en Intel-processor"); set_temp_status(L"CPU temperature: requires an Intel CPU"); return FALSE; }
+    const WCHAR *name = temperature_module(cpu);
+    if (!name) return FALSE;
+    module_path(mod, name);
     if (!pawnio_installed()) { diag("PawnIO: drivrutinen saknas (ingen tjänst PawnIO)"); set_temp_status(L"CPU temperature: PawnIO is not installed"); return FALSE; }
-    if (!file_exists(mod)) { diag("PawnIO: IntelMSR.bin saknas bredvid exe-filen"); set_temp_status(L"CPU temperature: IntelMSR.bin is missing"); return FALSE; }
+    if (!file_exists(mod)) { diag("PawnIO: %ls is missing", name); set_temp_status(L"CPU temperature: module is missing"); return FALSE; }
 
     static const WCHAR *paths[] = { L"\\\\?\\GLOBALROOT\\Device\\PawnIO", L"\\\\.\\PawnIO" };
     HANDLE h = INVALID_HANDLE_VALUE;
@@ -1634,7 +1745,7 @@ static BOOL pawnio_open_intel(void)
     if (!okRead) {
         if (blob) HeapFree(GetProcessHeap(), 0, blob);
         CloseHandle(h);
-        diag("PawnIO: kunde inte läsa IntelMSR.bin");
+        diag("PawnIO: could not read %ls", name);
         return FALSE;
     }
     DWORD ret = 0;
@@ -1647,7 +1758,7 @@ static BOOL pawnio_open_intel(void)
         CloseHandle(h);
         return FALSE;
     }
-    diag("PawnIO: drivrutin öppnad och IntelMSR-modulen laddad");
+    diag("PawnIO: loaded %ls", name);
     g_pio = h;
     return TRUE;
 }
@@ -1732,10 +1843,33 @@ static DWORD WINAPI temp_thread(LPVOID unused)
     (void)unused;
 
     /* 1) Egen mätning via PawnIO om vi är administratör och drivrutin + modul finns */
-    diag("Start: admin=%d, Intel=%d, PawnIO installerat=%d", g_elevated, cpu_is_intel(), pawnio_installed());
+    enum TemperatureCpu cpu = temperature_cpu();
+    if (cpu == CPU_OTHER) { set_temp_status(L"CPU temperature: unavailable"); return 0; }
+    diag("Start: admin=%d, CPU sensor=%d, PawnIO installed=%d", g_elevated, cpu, pawnio_installed());
     if (!g_elevated && pawnio_ready())
         set_temp_status(L"CPU temperature: needs administrator");
-    if (g_elevated && pawnio_open_intel()) {
+    BOOL opened = g_elevated && pawnio_open(cpu);
+    if (opened && cpu == CPU_AMD_ZEN) {
+        double offset = amd_cpu_offset();
+        for (int failed = 0; failed < 10; ) {
+            ULONG64 raw = 0;
+            if (pio_read_sensor("ioctl_read_smn", 0x59800u, &raw) && raw && raw <= UINT32_MAX && raw != UINT32_MAX) {
+                put(&g_cpuTemp, amd_temperature((ULONG)raw, offset));
+                set_temp_status(offset ? L"CPU temperature: PawnIO (Tdie)" : L"CPU temperature: PawnIO (Tctl/Tdie)");
+                InterlockedExchange(&g_tempSource, 3);  /* package sensor only */
+                failed = 0;
+            } else {
+                put(&g_cpuTemp, NAN);
+                failed++;
+            }
+            Sleep(1000);
+        }
+        CloseHandle(g_pio);
+        g_pio = INVALID_HANDLE_VALUE;
+        InterlockedExchange(&g_tempSource, 0);
+        set_temp_status(L"CPU temperature: module stopped responding");
+    }
+    if (opened && cpu == CPU_INTEL) {
         ULONG64 v = 0;
         int tjMax = 100;
         if (pio_read_msr(MSR_IA32_TEMPERATURE_TARGET, &v)) {
@@ -3194,7 +3328,8 @@ static int build_lines(void)
             }
             if (d.fan >= 0) { _snwprintf(b, 48, L"%d%%", d.fan); b[47] = 0; ln_kv(&n, L"Fan", b); }
         } else {
-            ln_add(&n, LN_NOTE, L"No NVIDIA data (nvml.dll not found)");
+            ln_bar(&n, L"Busiest engine", d.load);
+            ln_add(&n, LN_NOTE, L"Temperature and VRAM unavailable");
         }
 
         PopLine *h = ln_add(&n, LN_HEAD, L"Top apps");

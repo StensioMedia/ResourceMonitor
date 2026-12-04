@@ -35,6 +35,16 @@ Build a second installer with `makensis -DPAWNIO_SHA256=incorrect ResourceMonito
 from the installer directory. The verification message should appear and the
 driver should remain uninstalled.
 
+## Bundled AMD temperature module
+
+`third_party/pawnio/AMDFamily17.bin` comes from the official
+[PawnIO.Modules 0.2.12 release](https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12).
+SHA-256 of `release_0_2_12.zip` is `09698897ce19b92f1043a2e322cfcf0b1fe823e0b576971b178a65244fb0af9d`.
+The signed module SHA-256 is `dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91`.
+ResourceMonitor reads the package temperature using the module's `ioctl_read_smn`
+entry point on CPU families 17h and 19h. Release testing requires a physical
+supported Ryzen and an Intel or AMD display adapter with WDDM GPU engine counters.
+
 ## Releases
 
 Releases are built, signed and published by the maintainer. Pull requests never
