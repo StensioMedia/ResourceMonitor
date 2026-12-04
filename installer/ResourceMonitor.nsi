@@ -1,5 +1,5 @@
 ; ResourceMonitor installer (NSIS 3)
-; Build: makensis -DVERSION=1.0.0 installer/ResourceMonitor.nsi   (expects dist/ResourceMonitor.exe)
+; Build: makensis installer/ResourceMonitor.nsi (reads VERSION and expects dist/ResourceMonitor.exe)
 
 Unicode true
 !ifdef SIGN_RELEASE
@@ -12,7 +12,7 @@ Unicode true
 !include "WordFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !searchparse /file "..\VERSION" "" VERSION
 !endif
 !define PAWNIO_VERSION "2.2.0"
 !ifndef PAWNIO_SHA256
