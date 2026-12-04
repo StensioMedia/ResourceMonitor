@@ -50,6 +50,9 @@ supported Ryzen and an Intel or AMD display adapter with WDDM GPU engine counter
 Releases are built, signed and published by the maintainer. Pull requests never
 have access to the signing setup.
 
+Before signing, complete the [Windows release checks](docs/testing.md) and record
+the hardware, commit and results.
+
 ## WinGet manifest
 
 The files under `winget/1.4.0/` are a draft for the upcoming release. The
