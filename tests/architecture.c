@@ -17,6 +17,24 @@ static double layout_time(BOOL invalidate)
 
 int wmain(void)
 {
+    assert(amd_temperature(400u << 21, 0) == 50);
+    assert(amd_temperature((800u << 21) | (1u << 19), 0) == 51);
+    assert(amd_temperature((800u << 21) | 0x30000u, 10) == 41);
+    assert(amd_die_offset("AMD Ryzen 7 2700X Eight-Core Processor") == 10);
+    PDH_FMT_COUNTERVALUE_ITEM_W counters[] = {
+        {L"pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", {0}},
+        {L"pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D", {0}},
+        {L"pid_2_luid_0x0_0x1_phys_0_eng_1_engtype_3D", {0}},
+        {L"pid_2_luid_0x0_0x2_phys_0_eng_0_engtype_3D", {0}},
+    };
+    counters[0].FmtValue.doubleValue = 15;
+    counters[1].FmtValue.doubleValue = 25;
+    counters[2].FmtValue.doubleValue = 16;
+    counters[3].FmtValue.doubleValue = 20;
+    assert(busiest_gpu_engine(counters, 4) == 40);
+    counters[0].FmtValue.CStatus = PDH_CSTATUS_INVALID_DATA;
+    assert(busiest_gpu_engine(counters, 4) == 25);
+    assert(isnan(busiest_gpu_engine(NULL, 0)));
     WCHAR name[64];
     swprintf(name, 64, L"ResourceMonitorTest-%lu", GetCurrentProcessId());
     HDESK desktop = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);

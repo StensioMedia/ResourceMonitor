@@ -10,6 +10,8 @@ All notable changes to ResourceMonitor. Versions follow [semantic versioning](ht
 
 - Unit tests cover CPU load, network normalization, XML escaping and display formatting.
 
+- AMD Family 17h/19h processors can report package temperature through PawnIO. GPU utilization falls back to Windows GPU engine counters.
+
 ## 1.3.2 – 2026-12-04
 
 - The application, the installer and the uninstaller carry timestamped Authenticode signatures from Stensiö Media Enterprise AB. The portable ZIP contains the same signed application.

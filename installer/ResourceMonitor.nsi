@@ -9,6 +9,7 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "Sections.nsh"
+!include "WordFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "1.0.0"
@@ -74,6 +75,7 @@ Section "ResourceMonitor" SecMain
 
   File "..\dist\${APPNAME}.exe"
   File "..\third_party\pawnio\IntelMSR.bin"
+  File "..\third_party\pawnio\AMDFamily17.bin"
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_NOTICES.md" "..\THIRD_PARTY_NOTICES.md"
   File "/oname=OFL-Barlow.txt" "..\src\fonts\OFL.txt"
@@ -136,7 +138,7 @@ SectionEnd
 
 LangString DESC_Main      ${LANG_ENGLISH} "The taskbar meter itself (required)."
 LangString DESC_Autostart ${LANG_ENGLISH} "Start ResourceMonitor automatically when you sign in."
-LangString DESC_PawnIO    ${LANG_ENGLISH} "Downloads and installs the signed PawnIO driver, needed to read the CPU temperature on Intel processors."
+LangString DESC_PawnIO    ${LANG_ENGLISH} "Downloads and installs the signed PawnIO driver, needed to read the CPU temperature on Intel and supported AMD processors."
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain}      $(DESC_Main)
@@ -151,21 +153,33 @@ Function .onInit
   ${EndIf}
   SetRegView 64
 
-  ; PawnIO is only offered for Intel CPUs that do not already have it
-  !ifdef PAWNIO_INSTALL_TEST
-    ; CI tests the optional driver section even if its disposable VM uses another CPU.
-    StrCpy $0 "GenuineIntel"
-  !else
-    ReadRegStr $0 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "VendorIdentifier"
-  !endif
+  ; Offer PawnIO for Intel and AMD systems without an installed driver.
+  ReadRegStr $0 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "VendorIdentifier"
+  StrCpy $2 0
+  ${If} $0 == "GenuineIntel"
+  ${OrIf} $0 == "AuthenticAMD"
+    StrCpy $2 1
+  ${EndIf}
   ClearErrors
   EnumRegValue $1 HKLM "SYSTEM\CurrentControlSet\Services\PawnIO" 0
   ${If} ${Errors}
-  ${AndIf} $0 == "GenuineIntel"
-    ; not installed – keep the section selected
+  ${AndIf} $2 == 1
+    ; Unsupported AMD families can opt in, but the meter reads only 17h and 19h.
+    ${If} $0 == "AuthenticAMD"
+      ReadRegStr $3 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "Identifier"
+      ${WordFind} "$3" " " "+3" $4
+      ${If} $4 != 23
+      ${AndIf} $4 != 25
+        !insertmacro UnselectSection ${SecPawnIO}
+        !ifdef PAWNIO_INSTALL_TEST
+          ; Simulate selecting the visible component on a different hosted CPU.
+          !insertmacro SelectSection ${SecPawnIO}
+        !endif
+      ${EndIf}
+    ${EndIf}
   ${Else}
     !insertmacro UnselectSection ${SecPawnIO}
-    ${If} $0 != "GenuineIntel"
+    ${If} $2 == 0
       SectionSetText ${SecPawnIO} ""
     ${Else}
       SectionSetText ${SecPawnIO} "PawnIO driver (already installed)"
@@ -181,6 +195,7 @@ Section "Uninstall"
 
   Delete "$INSTDIR\${APPNAME}.exe"
   Delete "$INSTDIR\IntelMSR.bin"
+  Delete "$INSTDIR\AMDFamily17.bin"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\OFL-Barlow.txt"
