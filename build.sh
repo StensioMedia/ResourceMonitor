@@ -25,15 +25,20 @@ echo "" | x86_64-w64-mingw32-gcc -x c -c - -o build/nomanifest/default-manifest.
 
 ( cd src && "$WINDRES" res.rc -O coff -o ../build/res.o )
 x86_64-w64-mingw32-gcc -B build/nomanifest/ -std=c11 -O2 -s -municode -mwindows -Wall -Wextra $EXTRA \
-  src/main.c build/res.o -o dist/ResourceMonitor.exe \
+  src/main.c src/util.c build/res.o -o dist/ResourceMonitor.exe \
   -ltaskschd -lwtsapi32 -lshlwapi -lshell32 -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -static
 
 ( cd installer && makensis -V2 -DVERSION="$VERSION" ResourceMonitor.nsi )
 
 if [[ "${RM_ARCH_TEST:-0}" == 1 ]]; then
   x86_64-w64-mingw32-gcc -B build/nomanifest/ -std=c11 -O2 -municode -Wall -Wextra \
-    tests/architecture.c build/res.o -o build/architecture.exe \
+    tests/architecture.c src/util.c build/res.o -o build/architecture.exe \
     -ltaskschd -lwtsapi32 -lshlwapi -lshell32 -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -lgdi32 -static
+fi
+
+if [[ "${RM_TESTS:-0}" == 1 ]]; then
+  x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -static \
+    tests/util_tests.c src/util.c -o build/util_tests.exe
 fi
 
 ls -la dist/
