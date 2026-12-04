@@ -49,3 +49,13 @@ supported Ryzen and an Intel or AMD display adapter with WDDM GPU engine counter
 
 Releases are built, signed and published by the maintainer. Pull requests never
 have access to the signing setup.
+
+## WinGet manifest
+
+The files under `winget/1.4.0/` are a draft for the upcoming release. The
+installer URL is provisional and the all-zero SHA-256 is a placeholder.
+After the release has been signed and published, confirm the exact HTTPS
+asset URL and download the installer from that URL. Check its Authenticode
+signature and timestamp. Use `Get-FileHash -Algorithm SHA256` on that signed file,
+compare it with the published `SHA256SUMS.txt`, then replace the placeholder.
+Run `winget validate --manifest winget/1.4.0` before submitting to WinGet.
