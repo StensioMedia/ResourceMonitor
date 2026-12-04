@@ -1,0 +1,38 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_call:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
+      - name: Build
+        run: |
+          VERSION=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF#refs/tags/v}"; fi
+          RM_ARCH_TEST=1 ./build.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: architecture-test
+          path: build/architecture.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ResourceMonitor
+          path: dist/*
+
+  test:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: architecture-test
+      - run: ./architecture.exe

@@ -1,0 +1,33 @@
+#include <winver.h>
+
+1 24 "app.manifest"
+1 ICON "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,3,2,0
+PRODUCTVERSION 1,3,2,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Stensio Media Enterprise AB"
+      VALUE "FileDescription", "ResourceMonitor - CPU, GPU, RAM, disk, temperature and network in the taskbar"
+      VALUE "FileVersion", "1.3.2"
+      VALUE "ProductName", "ResourceMonitor"
+      VALUE "ProductVersion", "1.3.2"
+      VALUE "OriginalFilename", "ResourceMonitor.exe"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Stensio Media Enterprise AB. MIT License."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+
+201 RCDATA "fonts/RMBroadcast-Medium.sub.ttf"
+202 RCDATA "fonts/RMBroadcast-SemiBold.sub.ttf"
+203 RCDATA "fonts/RMBroadcast-Bold.sub.ttf"

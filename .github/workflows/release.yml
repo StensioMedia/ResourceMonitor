@@ -1,0 +1,73 @@
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  verify:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: windows-latest
+    outputs:
+      checksums: ${{ steps.verify.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch signed release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $candidate = gh release view "v$v" --json isPrerelease,targetCommitish | ConvertFrom-Json
+          if (!$candidate.isPrerelease -or $candidate.targetCommitish -ne $env:GITHUB_SHA) { throw 'Expected a prerelease built for this commit' }
+          gh release download "v$v" --dir release
+      - name: Verify the signatures and run the packaged app
+        id: verify
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $setup = "release/ResourceMonitor-$v-setup.exe"
+          $names = @("ResourceMonitor-$v-setup.exe", "ResourceMonitor-$v-portable.zip")
+          if ((Get-ChildItem release -File).Count -ne 3) { throw 'Unexpected release contents' }
+          $sums = foreach ($name in $names) { (Get-FileHash "release/$name").Hash.ToLowerInvariant() + '  ' + $name }
+          if (Compare-Object $sums (Get-Content release/SHA256SUMS.txt)) { throw 'Download checksum mismatch' }
+          "checksums=$((Get-FileHash release/SHA256SUMS.txt).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Expand-Archive "release/ResourceMonitor-$v-portable.zip" smoke
+          7z x $setup -oinstaller-check ResourceMonitor.exe
+          if ($LASTEXITCODE) { throw 'Could not extract installer payload' }
+          foreach ($file in @($setup, 'smoke/ResourceMonitor.exe', 'installer-check/ResourceMonitor.exe')) {
+            $s = Get-AuthenticodeSignature $file
+            if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate -or $s.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Stensiö Media Enterprise AB') { throw "Invalid publisher or timestamp on $file" }
+            if ((Get-Item $file).VersionInfo.ProductVersion -ne $v) { throw "Wrong version on $file" }
+          }
+          if ((Get-FileHash smoke/ResourceMonitor.exe).Hash -ne (Get-FileHash installer-check/ResourceMonitor.exe).Hash) { throw 'The packaged apps differ' }
+          $app = Start-Process ./smoke/ResourceMonitor.exe -PassThru
+          Start-Sleep 5
+          if ($app.HasExited) { throw 'Meter exited during startup' }
+          $quit = Start-Process ./smoke/ResourceMonitor.exe -ArgumentList '--quit' -PassThru
+          if (!$quit.WaitForExit(15000) -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Meter did not close cleanly' }
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_SUMS: ${{ needs.verify.outputs.checksums }}
+        run: |
+          version=$(cat VERSION)
+          gh release download "v$version" --dir release
+          test "$(find release -type f | wc -l)" -eq 3
+          echo "$VERIFIED_SUMS  release/SHA256SUMS.txt" | sha256sum -c -
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          gh release edit "v$version" --prerelease=false --latest
