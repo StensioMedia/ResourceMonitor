@@ -166,7 +166,7 @@ static void module_path(WCHAR *out, const WCHAR *name)
     out[MAX_PATH - 1] = 0;
 }
 
-enum TemperatureCpu { CPU_OTHER, CPU_INTEL, CPU_AMD_ZEN };
+enum TemperatureCpu { CPU_OTHER, CPU_INTEL, CPU_AMD_ZEN, CPU_AMD_UNSUPPORTED };
 
 static enum TemperatureCpu temperature_cpu(void)
 {
@@ -178,7 +178,7 @@ static enum TemperatureCpu temperature_cpu(void)
     unsigned int id = (unsigned int)r[0];
     unsigned int family = (id >> 8) & 15;
     if (family == 15) family += (id >> 20) & 255;
-    return family == 0x17 || family == 0x19 ? CPU_AMD_ZEN : CPU_OTHER;
+    return family == 0x17 || family == 0x19 ? CPU_AMD_ZEN : CPU_AMD_UNSUPPORTED;
 }
 
 static const WCHAR *temperature_module(enum TemperatureCpu cpu)
@@ -1844,7 +1844,7 @@ static DWORD WINAPI temp_thread(LPVOID unused)
 
     /* 1) Egen mätning via PawnIO om vi är administratör och drivrutin + modul finns */
     enum TemperatureCpu cpu = temperature_cpu();
-    if (cpu == CPU_OTHER) { set_temp_status(L"CPU temperature: unavailable"); return 0; }
+    if (cpu == CPU_AMD_UNSUPPORTED) { set_temp_status(L"CPU temperature: unavailable"); return 0; }
     diag("Start: admin=%d, CPU sensor=%d, PawnIO installed=%d", g_elevated, cpu, pawnio_installed());
     if (!g_elevated && pawnio_ready())
         set_temp_status(L"CPU temperature: needs administrator");

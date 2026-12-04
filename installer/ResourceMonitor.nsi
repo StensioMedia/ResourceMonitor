@@ -9,6 +9,7 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "Sections.nsh"
+!include "WordFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "1.0.0"
@@ -163,7 +164,19 @@ Function .onInit
   EnumRegValue $1 HKLM "SYSTEM\CurrentControlSet\Services\PawnIO" 0
   ${If} ${Errors}
   ${AndIf} $2 == 1
-    ; not installed – keep the section selected
+    ; Unsupported AMD families can opt in, but the meter reads only 17h and 19h.
+    ${If} $0 == "AuthenticAMD"
+      ReadRegStr $3 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "Identifier"
+      ${WordFind} "$3" " " "+3" $4
+      ${If} $4 != 23
+      ${AndIf} $4 != 25
+        !insertmacro UnselectSection ${SecPawnIO}
+        !ifdef PAWNIO_INSTALL_TEST
+          ; Simulate selecting the visible component on a different hosted CPU.
+          !insertmacro SelectSection ${SecPawnIO}
+        !endif
+      ${EndIf}
+    ${EndIf}
   ${Else}
     !insertmacro UnselectSection ${SecPawnIO}
     ${If} $2 == 0
