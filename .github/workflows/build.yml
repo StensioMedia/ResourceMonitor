@@ -36,3 +36,12 @@ jobs:
         with:
           name: architecture-test
       - run: ./architecture.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: ResourceMonitor
+          path: portable
+      - uses: actions/checkout@v4
+        with:
+          path: source
+      - name: Check portable and installed autostart on a disposable Windows runner
+        run: ./source/tests/autostart.ps1 -PortableExe ./portable/ResourceMonitor.exe

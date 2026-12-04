@@ -171,6 +171,5 @@ Section "Uninstall"
   SetRegView 64
   DeleteRegKey HKLM "${UNINSTKEY}"
   DeleteRegKey HKCU "Software\${APPNAME}"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
   ; The PawnIO driver is left installed – other tools (e.g. LibreHardwareMonitor) may use it.
 SectionEnd

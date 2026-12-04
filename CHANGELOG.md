@@ -2,6 +2,10 @@
 
 All notable changes to ResourceMonitor. Versions follow [semantic versioning](https://semver.org).
 
+## 1.4.0 – (ej släppt)
+
+- Elevated autostart now uses Task Scheduler directly and the signed-in account. Portable copies use a per-user Run entry.
+
 ## 1.3.2 – 2026-12-04
 
 - The application, the installer and the uninstaller carry timestamped Authenticode signatures from Stensiö Media Enterprise AB. The portable ZIP contains the same signed application.

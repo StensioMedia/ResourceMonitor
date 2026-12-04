@@ -26,14 +26,14 @@ echo "" | x86_64-w64-mingw32-gcc -x c -c - -o build/nomanifest/default-manifest.
 ( cd src && "$WINDRES" res.rc -O coff -o ../build/res.o )
 x86_64-w64-mingw32-gcc -B build/nomanifest/ -std=c11 -O2 -s -municode -mwindows -Wall -Wextra $EXTRA \
   src/main.c build/res.o -o dist/ResourceMonitor.exe \
-  -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -static
+  -ltaskschd -lwtsapi32 -lshlwapi -lshell32 -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -static
 
 ( cd installer && makensis -V2 -DVERSION="$VERSION" ResourceMonitor.nsi )
 
 if [[ "${RM_ARCH_TEST:-0}" == 1 ]]; then
   x86_64-w64-mingw32-gcc -B build/nomanifest/ -std=c11 -O2 -municode -Wall -Wextra \
     tests/architecture.c build/res.o -o build/architecture.exe \
-    -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -lgdi32 -static
+    -ltaskschd -lwtsapi32 -lshlwapi -lshell32 -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -lgdi32 -static
 fi
 
 ls -la dist/
