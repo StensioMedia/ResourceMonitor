@@ -25,7 +25,8 @@ echo "" | x86_64-w64-mingw32-gcc -x c -c - -o build/nomanifest/default-manifest.
 
 ( cd src && "$WINDRES" res.rc -O coff -o ../build/res.o )
 x86_64-w64-mingw32-gcc -B build/nomanifest/ -std=c11 -O2 -s -municode -mwindows -Wall -Wextra $EXTRA \
-  src/main.c src/util.c build/res.o -o dist/ResourceMonitor.exe \
+  src/main.c src/sample.c src/gpu.c src/temp.c src/net.c src/autostart.c \
+  src/draw.c src/detail.c src/util.c build/res.o -o dist/ResourceMonitor.exe \
   -ltaskschd -lwtsapi32 -lshlwapi -lshell32 -lpdh -lole32 -loleaut32 -lwbemuuid -luuid -liphlpapi -ldwmapi -ladvapi32 -lws2_32 -ldnsapi -static
 
 ( cd installer && makensis -V2 -DVERSION="$VERSION" ResourceMonitor.nsi )

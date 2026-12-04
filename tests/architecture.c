@@ -1,4 +1,12 @@
 /* Exercise the same Win32 layout and detail-window code as the meter, on a private desktop. */
+/* Keep private layout and sampling helpers available to this white-box test. */
+#include "../src/sample.c"
+#include "../src/net.c"
+#include "../src/gpu.c"
+#include "../src/temp.c"
+#include "../src/autostart.c"
+#include "../src/draw.c"
+#include "../src/detail.c"
 #include "../src/main.c"
 #include <assert.h>
 
