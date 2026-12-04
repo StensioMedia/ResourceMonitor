@@ -122,8 +122,11 @@ Section "PawnIO driver (CPU temperature)" SecPawnIO
     !ifdef PAWNIO_INSTALL_TEST
       WriteINIStr "$INSTDIR\pawnio-test.ini" Driver ExitCode "$1"
     !endif
-    ${If} $1 != 0
-      ; Fall back to the interactive PawnIO installer
+    ${If} $1 == 3010
+      SetRebootFlag true
+    ${ElseIf} $1 != 0
+    ${AndIfNot} ${Silent}
+      ; Fall back to the interactive PawnIO installer only during interactive setup
       ExecWait '"$PLUGINSDIR\PawnIO_setup.exe"'
     ${EndIf}
   ${Else}
