@@ -6,6 +6,8 @@ All notable changes to ResourceMonitor. Versions follow [semantic versioning](ht
 
 - Elevated autostart now uses Task Scheduler directly and the signed-in account. Portable copies use a per-user Run entry.
 
+- The installer verifies the SHA-256 and Authenticode publisher of the pinned PawnIO 2.2.0 setup before running it.
+
 ## 1.3.2 – 2026-12-04
 
 - The application, the installer and the uninstaller carry timestamped Authenticode signatures from Stensiö Media Enterprise AB. The portable ZIP contains the same signed application.

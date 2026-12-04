@@ -1,0 +1,40 @@
+name: PawnIO installer
+on:
+  pull_request:
+    paths:
+      - installer/ResourceMonitor.nsi
+      - installer/FetchPawnIO.ps1
+      - .github/workflows/pawnio.yml
+      - tests/pawnio-installer.ps1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
+      - run: |
+          ./build.sh
+          cd installer
+          makensis -V2 -DVERSION=0.0.0 -DPAWNIO_INSTALL_TEST ResourceMonitor.nsi
+          mv ../dist/ResourceMonitor-0.0.0-setup.exe ../build/valid.exe
+          makensis -V2 -DVERSION=0.0.0 -DPAWNIO_INSTALL_TEST -DPAWNIO_SHA256=incorrect ResourceMonitor.nsi
+          mv ../dist/ResourceMonitor-0.0.0-setup.exe ../build/wrong-hash.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawnio-installer-tests
+          path: |
+            build/valid.exe
+            build/wrong-hash.exe
+
+  test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pawnio-installer-tests
+          path: fixtures
+      - run: ./tests/pawnio-installer.ps1 -Fixtures fixtures

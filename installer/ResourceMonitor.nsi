@@ -13,6 +13,12 @@ Unicode true
 !ifndef VERSION
   !define VERSION "1.0.0"
 !endif
+!define PAWNIO_VERSION "2.2.0"
+!ifndef PAWNIO_SHA256
+  !define PAWNIO_SHA256 "1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032"
+!endif
+!define PAWNIO_URL "https://github.com/namazso/PawnIO.Setup/releases/download/${PAWNIO_VERSION}/PawnIO_setup.exe"
+
 !define APPNAME   "ResourceMonitor"
 !define PUBLISHER "Stensio Media"
 !define WEBSITE   "https://github.com/StensioMedia/ResourceMonitor"
@@ -100,19 +106,31 @@ Section "PawnIO driver (CPU temperature)" SecPawnIO
   ; PawnIO is a signed open-source driver (https://pawnio.eu). It is downloaded from its
   ; official GitHub releases and installed with its own installer – not bundled here.
   InitPluginsDir
-  DetailPrint "Downloading PawnIO from github.com/namazso/PawnIO.Setup ..."
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe -OutFile $\"$PLUGINSDIR\PawnIO_setup.exe$\""'
+  File "/oname=$PLUGINSDIR\FetchPawnIO.ps1" "FetchPawnIO.ps1"
+  DetailPrint "Downloading and verifying PawnIO ${PAWNIO_VERSION} ..."
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\FetchPawnIO.ps1" -Uri "${PAWNIO_URL}" -OutputFile "$PLUGINSDIR\PawnIO_setup.exe" -ExpectedHash "${PAWNIO_SHA256}"'
   Pop $0
+  Pop $2
+  DetailPrint "$2"
+  !ifdef PAWNIO_INSTALL_TEST
+    WriteINIStr "$INSTDIR\pawnio-test.ini" Check ExitCode "$0"
+    WriteINIStr "$INSTDIR\pawnio-test.ini" Check Detail "$2"
+  !endif
   ${If} $0 == 0
-  ${AndIf} ${FileExists} "$PLUGINSDIR\PawnIO_setup.exe"
     DetailPrint "Installing PawnIO ..."
     ExecWait '"$PLUGINSDIR\PawnIO_setup.exe" -install -silent' $1
-    ${If} $1 != 0
-      ; Fall back to the interactive PawnIO installer
+    !ifdef PAWNIO_INSTALL_TEST
+      WriteINIStr "$INSTDIR\pawnio-test.ini" Driver ExitCode "$1"
+    !endif
+    ${If} $1 == 3010
+      SetRebootFlag true
+    ${ElseIf} $1 != 0
+    ${AndIfNot} ${Silent}
+      ; Fall back to the interactive PawnIO installer only during interactive setup
       ExecWait '"$PLUGINSDIR\PawnIO_setup.exe"'
     ${EndIf}
   ${Else}
-    MessageBox MB_OK|MB_ICONINFORMATION "PawnIO could not be downloaded.$\r$\n$\r$\nResourceMonitor works without it, but shows no CPU temperature.$\r$\nYou can install it later from https://pawnio.eu" /SD IDOK
+    MessageBox MB_OK|MB_ICONINFORMATION "PawnIO could not be downloaded or verified. The setup was not run.$\r$\n$\r$\nResourceMonitor works without it, but shows no CPU temperature.$\r$\nYou can install it later from https://pawnio.eu" /SD IDOK
   ${EndIf}
 SectionEnd
 
@@ -134,7 +152,12 @@ Function .onInit
   SetRegView 64
 
   ; PawnIO is only offered for Intel CPUs that do not already have it
-  ReadRegStr $0 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "VendorIdentifier"
+  !ifdef PAWNIO_INSTALL_TEST
+    ; CI tests the optional driver section even if its disposable VM uses another CPU.
+    StrCpy $0 "GenuineIntel"
+  !else
+    ReadRegStr $0 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "VendorIdentifier"
+  !endif
   ClearErrors
   EnumRegValue $1 HKLM "SYSTEM\CurrentControlSet\Services\PawnIO" 0
   ${If} ${Errors}
