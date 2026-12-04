@@ -108,7 +108,7 @@ Section "PawnIO driver (CPU temperature)" SecPawnIO
   InitPluginsDir
   File "/oname=$PLUGINSDIR\FetchPawnIO.ps1" "FetchPawnIO.ps1"
   DetailPrint "Downloading and verifying PawnIO ${PAWNIO_VERSION} ..."
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\FetchPawnIO.ps1" -Uri "${PAWNIO_URL}" -OutputFile "$PLUGINSDIR\PawnIO_setup.exe" -ExpectedHash "${PAWNIO_SHA256}"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\FetchPawnIO.ps1" -Uri "${PAWNIO_URL}" -OutputFile "$PLUGINSDIR\PawnIO_setup.exe" -ExpectedHash "${PAWNIO_SHA256}"'
   Pop $0
   Pop $2
   DetailPrint "$2"

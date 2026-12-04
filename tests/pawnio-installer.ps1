@@ -13,6 +13,9 @@ function Invoke-Setup([string]$Name) {
     Get-Content -LiteralPath $log | Write-Host
     $expected = if ($Name -eq 'wrong-hash.exe') { 2 } else { 0 }
     if (!(Select-String -Quiet -LiteralPath $log -Pattern "^ExitCode=$expected`$")) { throw "$Name verification result was unexpected." }
+    if ($expected -eq 2 -and !(Select-String -Quiet -LiteralPath $log -SimpleMatch 'SHA-256 mismatch')) {
+        throw 'Negative setup must reach the digest comparison.'
+    }
     if (!(Test-Path -LiteralPath $exe)) { throw "$Name did not install ResourceMonitor." }
     $task = Get-ScheduledTask -TaskName ResourceMonitor -TaskPath '\'
     if ($task.Principal.RunLevel -ne 'Highest' -or $task.Actions.Execute.Trim('"') -ine $exe) {

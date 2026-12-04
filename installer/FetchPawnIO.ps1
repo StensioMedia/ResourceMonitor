@@ -4,6 +4,9 @@ param(
     [Parameter(Mandatory)][string]$ExpectedHash
 )
 
+# Use the Windows PowerShell modules shipped with this host, even if the installer
+# was launched by pwsh or the user has custom modules with overlapping names.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $ErrorActionPreference = 'Stop'
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
