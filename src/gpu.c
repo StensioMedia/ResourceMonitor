@@ -63,54 +63,36 @@ static BOOL nv_init(void)
     return TRUE;
 }
 
-/* Mättråd för CPU, RAM, GPU, nätverk och kärnor – en gång i sekunden. */
 static double gpu_fallback_load(BOOL enabled);
 
-DWORD WINAPI sampler_thread(LPVOID unused)
+void gpu_sample(void)
 {
-    (void)unused;
-    cpu_init();
-    int nvRetry = 0, nvFails = 0, diskTick = 0;
-
-    for (;;) {
-        if (diskTick-- <= 0) {           /* disken ändras långsamt – var 10:e sekund räcker */
-            disk_sample();
-            diskTick = 10;
-        }
-        Sleep(1000);
-
-        put(&g_cpuLoad, cpu_sample());
-        ram_sample();
-        net_sample();
-        cores_sample();
-
-        if (!g_nvOk) {
-            if (nvRetry-- <= 0) {
-                g_nvOk = nv_init();
-                nvRetry = 30;
-                nvFails = 0;
-            }
-        }
-        if (g_nvOk) {
-            nvmlUtilization u;
-            unsigned int t;
-            BOOL okU = p_nvmlGetUtil(g_nvDev, &u) == 0;
-            BOOL okT = p_nvmlGetTemp(g_nvDev, 0 /* NVML_TEMPERATURE_GPU */, &t) == 0;
-            if (okU) gpu_fallback_load(FALSE);
-            put(&g_gpuLoad, okU ? (double)u.gpu : gpu_fallback_load(TRUE));
-            put(&g_gpuTemp, okT ? (double)t : NAN);
-            if (!okU && !okT && ++nvFails >= 5) {   /* t.ex. efter en drivrutinsomstart */
-                g_nvOk = FALSE;
-                nvRetry = 5;
-            } else if (okU || okT) {
-                nvFails = 0;
-            }
-        } else {
-            put(&g_gpuLoad, gpu_fallback_load(TRUE));
-            put(&g_gpuTemp, NAN);
+    static int nvRetry, nvFails;
+    if (!g_nvOk) {
+        if (nvRetry-- <= 0) {
+            g_nvOk = nv_init();
+            nvRetry = 30;
+            nvFails = 0;
         }
     }
-    return 0;
+    if (g_nvOk) {
+        nvmlUtilization u;
+        unsigned int t;
+        BOOL okU = p_nvmlGetUtil(g_nvDev, &u) == 0;
+        BOOL okT = p_nvmlGetTemp(g_nvDev, 0 /* NVML_TEMPERATURE_GPU */, &t) == 0;
+        if (okU) gpu_fallback_load(FALSE);
+        put(&g_gpuLoad, okU ? (double)u.gpu : gpu_fallback_load(TRUE));
+        put(&g_gpuTemp, okT ? (double)t : NAN);
+        if (!okU && !okT && ++nvFails >= 5) {   /* t.ex. efter en drivrutinsomstart */
+            g_nvOk = FALSE;
+            nvRetry = 5;
+        } else if (okU || okT) {
+            nvFails = 0;
+        }
+    } else {
+        put(&g_gpuLoad, gpu_fallback_load(TRUE));
+        put(&g_gpuTemp, NAN);
+    }
 }
 
 /* GPU-last per process: samma PDH-räknare som Aktivitetshanteraren ("GPU Engine"). Instanserna

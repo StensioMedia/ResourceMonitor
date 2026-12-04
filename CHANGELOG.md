@@ -12,6 +12,8 @@ All notable changes to ResourceMonitor. Versions follow [semantic versioning](ht
 
 - AMD Family 17h/19h processors can report package temperature through PawnIO. GPU utilization falls back to Windows GPU engine counters.
 
+- The native application now builds from separate sampling, hardware, autostart and window modules.
+
 ## 1.3.2 – 2026-12-04
 
 - The application, the installer and the uninstaller carry timestamped Authenticode signatures from Stensiö Media Enterprise AB. The portable ZIP contains the same signed application.

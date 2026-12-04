@@ -62,26 +62,6 @@ void module_path(WCHAR *out, const WCHAR *name)
 }
 
 
-enum TemperatureCpu temperature_cpu(void)
-{
-    int r[4];
-    __cpuid(r, 0);
-    if (r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E) return CPU_INTEL;
-    if (r[1] != 0x68747541 || r[3] != 0x69746E65 || r[2] != 0x444D4163) return CPU_OTHER;
-    __cpuid(r, 1);
-    unsigned int id = (unsigned int)r[0];
-    unsigned int family = (id >> 8) & 15;
-    if (family == 15) family += (id >> 20) & 255;
-    return family == 0x17 || family == 0x19 ? CPU_AMD_ZEN : CPU_AMD_UNSUPPORTED;
-}
-
-const WCHAR *temperature_module(enum TemperatureCpu cpu)
-{
-    if (cpu == CPU_INTEL) return L"IntelMSR.bin";
-    if (cpu == CPU_AMD_ZEN) return L"AMDFamily17.bin";
-    return NULL;
-}
-
 /* Diagnoslogg bredvid exe-filen (diagnos.txt). Avstängd i vanliga byggen – bygg med -DRM_DIAG
    för att få loggen vid felsökning. */
 void diag(const char *fmt, ...)
@@ -112,31 +92,6 @@ void diag(const char *fmt, ...)
     CloseHandle(f);
 #endif
 }
-
-/* Är PawnIO-drivrutinen installerad? (tjänstenyckeln kan läsas utan adminrättigheter) */
-BOOL pawnio_installed(void)
-{
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\PawnIO", 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        RegCloseKey(k);
-        return TRUE;
-    }
-    return FALSE;
-}
-
-/* Finns allt som behövs för att läsa CPU-temperaturen själva? */
-BOOL pawnio_ready(void)
-{
-    WCHAR mod[MAX_PATH];
-    const WCHAR *module = temperature_module(temperature_cpu());
-    if (!module) return FALSE;
-    module_path(mod, module);
-    return pawnio_installed() && file_exists(mod);
-}
-
-/* Kort status för högerklicksmenyn */
-static WCHAR g_tempStatus[96] = L"CPU temperature: starting\u2026";
-void set_temp_status(const WCHAR *s) { lstrcpynW(g_tempStatus, s, 96); }
 
 static BOOL relaunch_elevated(void)
 {
@@ -602,13 +557,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
     SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, NULL, zorder_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     SetWinEventHook(EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPEND, NULL, zorder_event, 0, 0, WINEVENT_OUTOFCONTEXT);
 
-    /* Autostartstatus (läses efter att mätaren syns).
-       Har autostart redan valts utan adminrättigheter och vi nu är admin: flytta den till Schemaläggaren. */
-    g_taskExists = SUCCEEDED(scheduler_task(TASK_QUERY_NAMED, TASK_NAME, NULL));
-    if (g_elevated && ((!g_taskExists && run_starts_this_copy()) || (g_taskExists && !protected_executable(g_exePath) &&
-                        scheduler_task(TASK_MATCH_EXEC, TASK_NAME, NULL) == S_OK)))
-        autostart_set(TRUE);
-    migrate_old_autostart();
+    autostart_init();
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

@@ -1,5 +1,53 @@
 #include "rm.h"
 
+enum TemperatureCpu { CPU_OTHER, CPU_INTEL, CPU_AMD_ZEN, CPU_AMD_UNSUPPORTED };
+
+static enum TemperatureCpu temperature_cpu(void)
+{
+    int r[4];
+    __cpuid(r, 0);
+    if (r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E) return CPU_INTEL;
+    if (r[1] != 0x68747541 || r[3] != 0x69746E65 || r[2] != 0x444D4163) return CPU_OTHER;
+    __cpuid(r, 1);
+    unsigned int id = (unsigned int)r[0];
+    unsigned int family = (id >> 8) & 15;
+    if (family == 15) family += (id >> 20) & 255;
+    return family == 0x17 || family == 0x19 ? CPU_AMD_ZEN : CPU_AMD_UNSUPPORTED;
+}
+
+static const WCHAR *temperature_module(enum TemperatureCpu cpu)
+{
+    if (cpu == CPU_INTEL) return L"IntelMSR.bin";
+    if (cpu == CPU_AMD_ZEN) return L"AMDFamily17.bin";
+    return NULL;
+}
+
+/* Är PawnIO-drivrutinen installerad? (tjänstenyckeln kan läsas utan adminrättigheter) */
+static BOOL pawnio_installed(void)
+{
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\PawnIO", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        RegCloseKey(k);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Finns allt som behövs för att läsa CPU-temperaturen själva? */
+BOOL pawnio_ready(void)
+{
+    WCHAR mod[MAX_PATH];
+    const WCHAR *module = temperature_module(temperature_cpu());
+    if (!module) return FALSE;
+    module_path(mod, module);
+    return pawnio_installed() && file_exists(mod);
+}
+
+/* Kort status för högerklicksmenyn */
+WCHAR g_tempStatus[96] = L"CPU temperature: starting\u2026";
+static void set_temp_status(const WCHAR *s) { lstrcpynW(g_tempStatus, s, 96); }
+
+
 /* ------------------------------------------------------------------------- */
 /* CPU-temperatur via PawnIO (signerad drivrutin) + IntelMSR-modulen.
    Pratar direkt med drivrutinen (samma anrop som PawnIOLib.dll gör), så ingen DLL behövs. */

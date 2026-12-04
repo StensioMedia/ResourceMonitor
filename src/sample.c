@@ -46,7 +46,7 @@ static ULONGLONG ft2u(FILETIME f)
     return ((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime;
 }
 
-void cpu_init(void)
+static void cpu_init(void)
 {
     if (PdhOpenQueryW(NULL, 0, &g_pdhQuery) == ERROR_SUCCESS) {
         if (PdhAddEnglishCounterW(g_pdhQuery, L"\\Processor Information(_Total)\\% Processor Utility",
@@ -65,7 +65,7 @@ void cpu_init(void)
     }
 }
 
-double cpu_sample(void)
+static double cpu_sample(void)
 {
     double fallback = NAN;
     FILETIME i, k, u;
@@ -91,7 +91,7 @@ double cpu_sample(void)
     return fallback;
 }
 
-void ram_sample(void)
+static void ram_sample(void)
 {
     MEMORYSTATUSEX ms;
     ms.dwLength = sizeof ms;
@@ -105,7 +105,7 @@ void ram_sample(void)
 }
 
 /* Ledigt utrymme på systemdisken (C:) */
-void disk_sample(void)
+static void disk_sample(void)
 {
     WCHAR root[MAX_PATH] = L"C:\\";
     WCHAR win[MAX_PATH];
@@ -144,7 +144,7 @@ static BOOL ntqsi_load(void)
     return p_ntqsi != NULL;
 }
 
-void cores_sample(void)
+static void cores_sample(void)
 {
     if (!ntqsi_load()) return;
     ULONG len = 0;
@@ -337,6 +337,30 @@ DWORD WINAPI detail_thread(LPVOID unused)
         DWORD timeout = want ? (want == 1 && g_detailEngines.samples == 1 ? 500 : 1000) : idleWait;
         if (WaitForSingleObject(g_detEvent, timeout) == WAIT_TIMEOUT && !want)
             idleWait = 0;
+    }
+    return 0;
+}
+
+/* Mättråd för CPU, RAM, GPU, nätverk och kärnor – en gång i sekunden. */
+DWORD WINAPI sampler_thread(LPVOID unused)
+{
+    (void)unused;
+    cpu_init();
+    int diskTick = 0;
+
+    for (;;) {
+        if (diskTick-- <= 0) {           /* disken ändras långsamt – var 10:e sekund räcker */
+            disk_sample();
+            diskTick = 10;
+        }
+        Sleep(1000);
+
+        put(&g_cpuLoad, cpu_sample());
+        ram_sample();
+        net_sample();
+        cores_sample();
+
+        gpu_sample();
     }
     return 0;
 }

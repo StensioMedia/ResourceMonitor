@@ -75,7 +75,6 @@
 #define MAX_CORES 64
 
 /* Shared types and constants */
-enum TemperatureCpu { CPU_OTHER, CPU_INTEL, CPU_AMD_ZEN, CPU_AMD_UNSUPPORTED };
 #define LOADFN(mod, type, name) ((type)(void (*)(void))GetProcAddress(mod, name))
 #define TOP_N 8
 #define GB_D (1024.0 * 1024.0 * 1024.0)
@@ -142,7 +141,6 @@ typedef struct {
     int     nTop;
     NetItem top[NET_TOP];                /* Mbit/s per adress */
 } NetDetail;
-enum TaskOperation { TASK_QUERY_NAMED, TASK_MATCH_EXEC, TASK_REMOVE_NAMED, TASK_REGISTER_NAMED };
 #define FONT_CAP L"RM Broadcast SemiBold"
 #define FONT_SUB L"RM Broadcast Medium"
 #define FONT_SANS FONT_CAP
@@ -173,6 +171,7 @@ extern volatile LONG g_coreTemp[MAX_CORES];
 extern volatile LONG g_tempSource;
 extern WCHAR g_exePath[MAX_PATH];
 extern BOOL  g_elevated;
+extern WCHAR g_tempStatus[96];
 extern CRITICAL_SECTION g_detLock;
 extern GpuDetail        g_gpuDet;
 extern RamDetail        g_ramDet;
@@ -182,7 +181,6 @@ extern HANDLE           g_detEvent;
 extern GpuEngineQuery g_detailEngines;
 extern NetDetail g_netDet;
 extern CRITICAL_SECTION g_etwLock;
-extern BOOL g_taskExists;
 extern HWND   g_hwnd;
 extern HWND   g_host;
 extern BOOL   g_embedded;
@@ -205,17 +203,8 @@ void put(volatile LONG *dst, double v);
 LONG get(volatile LONG *src);
 BOOL file_exists(const WCHAR *p);
 void module_path(WCHAR *out, const WCHAR *name);
-enum TemperatureCpu temperature_cpu(void);
-const WCHAR *temperature_module(enum TemperatureCpu cpu);
 void diag(const char *fmt, ...);
-BOOL pawnio_installed(void);
 BOOL pawnio_ready(void);
-void set_temp_status(const WCHAR *s);
-void cpu_init(void);
-double cpu_sample(void);
-void ram_sample(void);
-void disk_sample(void);
-void cores_sample(void);
 void net_sample(void);
 DWORD WINAPI sampler_thread(LPVOID unused);
 const SysProc *proc_snapshot(void);
@@ -224,6 +213,7 @@ void proc_name(const SysProc *p, WCHAR *out, int cap);
 int group_add(int n, const WCHAR *name, double v);
 int group_top(int n, TopItem *out, int max, double minValue);
 void gpu_eng_close(GpuEngineQuery *q);
+void gpu_sample(void);
 void gpu_detail_sample(GpuDetail *d);
 void net_etw_stop(void);
 void net_etw_stop_leftover(void);
@@ -233,8 +223,7 @@ void net_detail_sample(NetDetail *d);
 DWORD WINAPI detail_thread(LPVOID unused);
 DWORD WINAPI temp_thread(LPVOID unused);
 BOOL protected_executable(const WCHAR *path);
-HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WCHAR *xml);
-BOOL run_starts_this_copy(void);
+void autostart_init(void);
 BOOL autostart_enabled(void);
 BOOL autostart_set(BOOL on);
 BOOL read_light_theme(void);
@@ -255,6 +244,5 @@ BOOL fullscreen_active(void);
 void pop_close(void);
 LRESULT CALLBACK pop_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 void pop_toggle(int kind);
-void migrate_old_autostart(void);
 
 #endif

@@ -47,10 +47,12 @@ static BOOL protected_component(const WCHAR *path, PSID installerSid)
 
 BOOL protected_executable(const WCHAR *path)
 {
+    /* Windows SDK FOLDERID_ProgramFiles, kept local to avoid linking the full GUID table. */
+    static const GUID programFiles = {0x905e63b6, 0xc1bf, 0x494e, {0xb2,0x9c,0x65,0xb7,0x32,0xd3,0xd2,0x1a}};
     WCHAR full[MAX_PATH], root[MAX_PATH];
     PWSTR known = NULL;
     if (!path || !*path || PathIsRelativeW(path) || wcsstr(path, L"..") ||
-        FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, NULL, &known))) return FALSE;
+        FAILED(SHGetKnownFolderPath(&programFiles, 0, NULL, &known))) return FALSE;
     DWORD rootLen = GetFullPathNameW(known, MAX_PATH, root, NULL);
     CoTaskMemFree(known);
     DWORD len = GetFullPathNameW(path, MAX_PATH, full, NULL);
@@ -100,7 +102,9 @@ static BOOL task_starts_this_copy(IRegisteredTask *task)
 }
 
 
-HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WCHAR *xml)
+enum TaskOperation { TASK_QUERY_NAMED, TASK_MATCH_EXEC, TASK_REMOVE_NAMED, TASK_REGISTER_NAMED };
+
+static HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WCHAR *xml)
 {
     HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(init) && init != RPC_E_CHANGED_MODE) return init;
@@ -151,8 +155,9 @@ static BOOL session_account(WCHAR *user, size_t cap)
               WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
                                           WTSDomainName, &domain, &bytes) && domain;
     if (ok) {
-        int n = swprintf(user, cap, L"%ls%ls%ls", domain, *domain ? L"\\" : L"", name);
+        int n = _snwprintf(user, cap, L"%ls%ls%ls", domain, *domain ? L"\\" : L"", name);
         ok = n > 0 && (size_t)n < cap;
+        if (!ok) user[0] = 0;
     }
     if (domain) WTSFreeMemory(domain);
     if (name) WTSFreeMemory(name);
@@ -164,7 +169,7 @@ static BOOL task_create(void)
     WCHAR user[512], escapedUser[2560], exe[MAX_PATH * 5], xml[8192];
     if (!session_account(user, 512) || !xml_escape(user, escapedUser, 2560) ||
         !xml_escape(g_exePath, exe, MAX_PATH * 5)) return FALSE;
-    int n = swprintf(xml, 8192,
+    int n = _snwprintf(xml, 8192,
         L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
         L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
         L"  <RegistrationInfo><Description>ResourceMonitor i aktivitetsfältet</Description></RegistrationInfo>\r\n"
@@ -196,7 +201,7 @@ static LONG session_run_key(REGSAM access, BOOL create, HKEY *key)
     if (!session_account(user, 512) ||
         !LookupAccountNameW(NULL, user, sid, &sidSize, domain, &domainSize, &use) ||
         !ConvertSidToStringSidW(sid, &sidString)) return ERROR_NO_SUCH_USER;
-    int n = swprintf(path, 512, L"%ls\\" REG_RUN_KEY, sidString);
+    int n = _snwprintf(path, 512, L"%ls\\" REG_RUN_KEY, sidString);
     LocalFree(sidString);
     if (n <= 0 || n >= 512) return ERROR_INVALID_NAME;
     if (create)
@@ -213,7 +218,7 @@ static BOOL run_value_exists(void)
     return rc == ERROR_SUCCESS;
 }
 
-BOOL run_starts_this_copy(void)
+static BOOL run_starts_this_copy(void)
 {
     HKEY key;
     if (session_run_key(KEY_QUERY_VALUE, FALSE, &key) != ERROR_SUCCESS) return FALSE;
@@ -236,7 +241,7 @@ static BOOL run_value_set(BOOL on)
     if (rc != ERROR_SUCCESS) return !on && rc == ERROR_FILE_NOT_FOUND;
     if (on) {
         WCHAR cmd[MAX_PATH + 32];
-        int n = swprintf(cmd, MAX_PATH + 32, L"\"%ls\" " ARG_RUN_KEY, g_exePath);
+        int n = _snwprintf(cmd, MAX_PATH + 32, L"\"%ls\" " ARG_RUN_KEY, g_exePath);
         rc = n > 0 && n < MAX_PATH + 32 ?
              RegSetValueExW(key, REG_RUN_NAME, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((n + 1) * sizeof(WCHAR))) :
              ERROR_INVALID_DATA;
@@ -248,7 +253,7 @@ static BOOL run_value_set(BOOL on)
     return rc == ERROR_SUCCESS;
 }
 
-BOOL g_taskExists;
+static BOOL g_taskExists;
 
 BOOL autostart_enabled(void)
 {
@@ -277,7 +282,7 @@ BOOL autostart_set(BOOL on)
 }
 
 /* Autostart under det gamla namnet (Resursmatare) flyttas till ResourceMonitor */
-void migrate_old_autostart(void)
+static void migrate_old_autostart(void)
 {
     HKEY key = NULL;
     BOOL oldRun = session_run_key(KEY_QUERY_VALUE | KEY_SET_VALUE, FALSE, &key) == ERROR_SUCCESS &&
@@ -289,4 +294,15 @@ void migrate_old_autostart(void)
         diag("Autostart flyttad från det gamla namnet");
     }
     if (key) RegCloseKey(key);
+}
+
+void autostart_init(void)
+{
+    /* Autostartstatus (läses efter att mätaren syns).
+       Har autostart redan valts utan adminrättigheter och vi nu är admin: flytta den till Schemaläggaren. */
+    g_taskExists = SUCCEEDED(scheduler_task(TASK_QUERY_NAMED, TASK_NAME, NULL));
+    if (g_elevated && ((!g_taskExists && run_starts_this_copy()) || (g_taskExists && !protected_executable(g_exePath) &&
+                        scheduler_task(TASK_MATCH_EXEC, TASK_NAME, NULL) == S_OK)))
+        autostart_set(TRUE);
+    migrate_old_autostart();
 }
