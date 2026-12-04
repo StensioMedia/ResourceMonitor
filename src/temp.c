@@ -22,7 +22,7 @@ static const WCHAR *temperature_module(enum TemperatureCpu cpu)
     return NULL;
 }
 
-/* Är PawnIO-drivrutinen installerad? (tjänstenyckeln kan läsas utan adminrättigheter) */
+/* The PawnIO service registry key can be read without administrator privileges. */
 static BOOL pawnio_installed(void)
 {
     HKEY k;
@@ -33,7 +33,7 @@ static BOOL pawnio_installed(void)
     return FALSE;
 }
 
-/* Finns allt som behövs för att läsa CPU-temperaturen själva? */
+/* Do we have everything we need to read the CPU temperature directly? */
 BOOL pawnio_ready(void)
 {
     WCHAR mod[MAX_PATH];
@@ -43,14 +43,14 @@ BOOL pawnio_ready(void)
     return pawnio_installed() && file_exists(mod);
 }
 
-/* Kort status för högerklicksmenyn */
+/* Short status text for the context menu. */
 WCHAR g_tempStatus[96] = L"CPU temperature: starting\u2026";
 static void set_temp_status(const WCHAR *s) { lstrcpynW(g_tempStatus, s, 96); }
 
 
 /* ------------------------------------------------------------------------- */
-/* CPU-temperatur via PawnIO (signerad drivrutin) + IntelMSR-modulen.
-   Pratar direkt med drivrutinen (samma anrop som PawnIOLib.dll gör), så ingen DLL behövs. */
+/* Read CPU temperature through the signed PawnIO driver and its hardware module. Use the same driver
+   calls as PawnIOLib.dll directly. */
 
 #define PIO_DEVICE_TYPE       41394
 #define IOCTL_PIO_LOAD_BINARY CTL_CODE(PIO_DEVICE_TYPE, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -141,7 +141,7 @@ static BOOL pawnio_open(enum TemperatureCpu cpu)
         return FALSE;
     }
 
-    /* Läs in modulen (signerad av PawnIO:s utvecklare – drivrutinen vägrar annars) */
+    /* The driver accepts only modules signed by the PawnIO developer. */
     HANDLE f = CreateFileW(mod, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) { CloseHandle(h); return FALSE; }
     LARGE_INTEGER sz;
@@ -171,7 +171,7 @@ static BOOL pawnio_open(enum TemperatureCpu cpu)
     return TRUE;
 }
 
-/* Läser paket- och kärntemperaturer. Kärntemperaturen läses på varje logisk kärna för sig. */
+/* Read package and core temperatures. Query each logical processor individually for core readings. */
 static BOOL pawnio_sample(int tjMax)
 {
     ULONG64 v;
@@ -199,7 +199,7 @@ static BOOL pawnio_sample(int tjMax)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Reserv: CPU-temperatur via WMI från LibreHardwareMonitor / OpenHardwareMonitor */
+/* Fall back to WMI temperatures from LibreHardwareMonitor or OpenHardwareMonitor. */
 
 static double wmi_read_cpu_temp(IWbemServices *svc, BOOL *queryOk)
 {
@@ -250,7 +250,7 @@ DWORD WINAPI temp_thread(LPVOID unused)
 {
     (void)unused;
 
-    /* 1) Egen mätning via PawnIO om vi är administratör och drivrutin + modul finns */
+    /* Read directly through PawnIO when elevated and the driver and module are available. */
     enum TemperatureCpu cpu = temperature_cpu();
     if (cpu == CPU_AMD_UNSUPPORTED) { set_temp_status(L"CPU temperature: unavailable"); return 0; }
     diag("Start: admin=%d, CPU sensor=%d, PawnIO installed=%d", g_elevated, cpu, pawnio_installed());
@@ -296,7 +296,7 @@ DWORD WINAPI temp_thread(LPVOID unused)
         int fails = 0;
         for (;;) {
             if (pawnio_sample(tjMax)) fails = 0;
-            else if (++fails > 10) break;          /* drivrutinen försvann – gå över till reserven */
+            else if (++fails > 10) break;          /* The driver disappeared. Switch to the fallback. */
             Sleep(1000);
         }
         InterlockedExchange(&g_tempSource, 0);
@@ -305,7 +305,7 @@ DWORD WINAPI temp_thread(LPVOID unused)
         set_temp_status(L"CPU temperature: PawnIO stopped responding");
     }
 
-    /* 2) Reserv: LibreHardwareMonitor via WMI */
+    /* Fall back to LibreHardwareMonitor through WMI. */
     if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED)))
         return 0;
     CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,

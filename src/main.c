@@ -1,26 +1,25 @@
 /*
- * ResourceMonitor – CPU, GPU, temperaturer, RAM och nätverk i aktivitetsfältet.
+ * ResourceMonitor displays CPU, GPU, temperature, RAM and network readings in the taskbar.
  *
- * Ren C mot Win32. Inga beroenden utöver Windows egna DLL:er.
- *  - CPU-last:      PDH "\Processor Information(_Total)\% Processor Utility" (samma som Aktivitetshanteraren)
- *  - Kärnor:        NtQuerySystemInformation(SystemProcessorPerformanceInformation)
- *  - RAM:           GlobalMemoryStatusEx
- *  - GPU-last/temp: NVML (nvml.dll som följer med NVIDIA-drivrutinen)
- *  - Nätverk:       GetIfEntry2 på det kort som har standardvägen ut på internet
- *  - Adresser:      ETW (Microsoft-Windows-Kernel-Network) medan nätverksrutan är öppen (kräver administratör)
- *  - CPU-temp:      PawnIO-drivrutinen + IntelMSR-modulen (kräver administratör),
- *                   annars WMI från LibreHardwareMonitor om det körs
+ * The application uses C and Win32 with only Windows system DLLs required.
+ *   CPU load: PDH Processor Information / % Processor Utility, as in Task Manager.
+ *   Per-core load: NtQuerySystemInformation(SystemProcessorPerformanceInformation).
+ *   RAM: GlobalMemoryStatusEx.
+ *   GPU load and temperature: NVML on NVIDIA. Windows GPU Engine counters supply fallback load.
+ *   Network: GetIfEntry2 for the adapter with the default Internet route.
+ *   Addresses: Microsoft-Windows-Kernel-Network ETW events while the network panel is open
+ *              (requires administrator privileges).
+ *   CPU temperature: PawnIO with IntelMSR or AMDFamily17 while elevated, or LibreHardwareMonitor
+ *                    through WMI when available.
  *
- * All mätning sker i bakgrundstrådar; fönstertråden läser bara färdiga värden,
- * så gränssnittet kan aldrig hänga på en drivrutin, WMI eller nätverket.
- *
- * Klick på CPU visar alla kärnor, klick på GPU och RAM visar detaljer och de program som
- * använder mest, klick på Network de adresser som drar mest trafik. Dra för att flytta.
- * Högerklick ger meny.
+ * Background threads collect readings. The UI displays completed samples without waiting
+ * for drivers, WMI or the network. Click CPU for individual cores, GPU or RAM for details
+ * and top applications, or Network for the busiest addresses. Drag to move the meter or
+ * right-click to open the menu.
  */
 #include "rm.h"
 /* ------------------------------------------------------------------------- */
-/* Sökvägar och administratörsrättigheter */
+/* Paths and administrator privileges */
 
 WCHAR g_exePath[MAX_PATH];
 static WCHAR g_exeDir[MAX_PATH];
@@ -62,8 +61,8 @@ void module_path(WCHAR *out, const WCHAR *name)
 }
 
 
-/* Diagnoslogg bredvid exe-filen (diagnos.txt). Avstängd i vanliga byggen – bygg med -DRM_DIAG
-   för att få loggen vid felsökning. */
+/* Diagnostic log (diagnos.txt) next to the executable. Define RM_DIAG to enable it in troubleshooting
+   builds. */
 void diag(const char *fmt, ...)
 {
 #ifndef RM_DIAG
@@ -108,26 +107,26 @@ static BOOL relaunch_elevated(void)
 
 /* ------------------------------------------------------------------------- */
 
-/* Lyft mätaren direkt när aktivitetsfältet hamnar ovanpå den (klick på fältet, stängd meny, byte av
-   förgrundsfönster) – annars syns ett kort blink tills nästa timerkontroll. */
+/* Raise the meter when the taskbar covers it after a click, a menu closes or the foreground window
+   changes. Waiting for the next timer tick causes a brief flicker. */
 static void raise_if_covered(void)
 {
     static ULONGLONG windowStart;
     static int raises;
     if (!g_hwnd || g_hidden || g_dragging || !(g_embedded ? sibling_above_us() : taskbar_above_us()))
         return;
-    /* Spärr mot pingpong om något annat fönster också envisas med att ligga överst */
+    /* Avoid repeatedly fighting another window for the topmost position. */
     ULONGLONG now = GetTickCount64();
     if (now - windowStart > 1000) { windowStart = now; raises = 0; }
     if (++raises > 8)
         return;
-    if (g_embedded)                  /* inbäddad: överst bland syskonen i aktivitetsfältet */
+    if (g_embedded)                  /* Keep the embedded meter above its taskbar siblings. */
         SetWindowPos(g_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     else
         SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
-/* Avsluta på riktigt: mätaren och värdfönstret stängs, och värdfönstrets WM_DESTROY avslutar meddelandeloopen. */
+/* Close the meter and host to exit. WM_DESTROY on the host ends the message loop. */
 static void exit_app(void)
 {
     g_exiting = TRUE;
@@ -165,8 +164,8 @@ static void show_menu(void)
     TPMPARAMS tp;
     tp.cbSize = sizeof tp;
     tp.rcExclude = wr;
-    /* Menyn ägs av värdfönstret: ett barnfönster kan inte bli förgrundsfönster, och utan det stängs menyn inte
-       när man klickar utanför. */
+    /* The host owns the menu. A child cannot become the foreground window, which the menu needs to
+       dismiss itself on an outside click. */
     HWND owner = g_host ? g_host : g_hwnd;
     SetForegroundWindow(owner);
     int cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_VERTICAL,
@@ -188,7 +187,7 @@ static void show_menu(void)
     }
 }
 
-/* Block som går att klicka på: CPU, GPU, RAM och nätverk (inte systemdisken) */
+/* CPU, GPU, RAM and network blocks accept clicks. The system drive does not. */
 static int over_block(LPARAM lp)
 {
     int x = (short)LOWORD(lp);
@@ -205,7 +204,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     static int tick;
 
-    /* TaskbarCreated hanteras av värdfönstret (hostproc), som tar emot det även när mätaren är ett barnfönster. */
+    /* The host receives TaskbarCreated even when the meter is a child. See hostproc. */
     switch (msg) {
     case WM_TIMER:
         if (wp == TIMER_TICK) {
@@ -270,7 +269,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         g_dragging = TRUE;
         ReleaseCapture();
-        SendMessageW(h, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);   /* returnerar när dragningen är klar */
+        SendMessageW(h, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);   /* Returns when dragging ends. */
         g_dragging = FALSE;
         save_position();
         place();
@@ -286,7 +285,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         pop_toggle((int)wp);
         return 0;
 #endif
-    case WM_APP + 1:                    /* starta om som administratör */
+    case WM_APP + 1:                    /* Restart as administrator. */
         g_restartElevated = TRUE;
         exit_app();
         return 0;
@@ -295,7 +294,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         exit_app();
         return 0;
 
-    case WM_ENDSESSION:                 /* utloggning/avstängning: processen avslutas utan WM_DESTROY */
+    case WM_ENDSESSION:                 /* On sign-out or shutdown the process exits without receiving WM_DESTROY. */
         if (wp) net_etw_shutdown();
         return 0;
 
@@ -306,7 +305,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         render();
         return 0;
 
-    case WM_DPICHANGED_AFTERPARENT:     /* inbäddad: barnfönster får inte WM_DPICHANGED */
+    case WM_DPICHANGED_AFTERPARENT:     /* Child windows do not receive WM_DPICHANGED when embedded. */
         g_dpi = GetDpiForWindow(h);
         if (!g_dpi) g_dpi = 96;
         make_fonts();
@@ -323,8 +322,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
-        /* Avslutar inte programmet: inbäddad förstörs mätaren också när Utforskaren startas om, och då
-           återskapar värdfönstret den. Avslut sker via exit_app() och värdfönstrets WM_DESTROY. */
+        /* Explorer also destroys embedded meters on restart. The host recreates the meter in that
+           case. Application shutdown goes through exit_app() and the host's WM_DESTROY. */
         KillTimer(h, TIMER_TICK);
         pop_close();
         if (g_hwnd == h) g_hwnd = NULL;
@@ -337,8 +336,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-/* Skapar mätaren, bäddar in den i aktivitetsfältet om det går, och visar den. Används vid start och när
-   Utforskaren har startats om. */
+/* Create the meter, embed it in the taskbar if possible, and show it. Used at startup and after
+   Explorer restarts. */
 static BOOL create_bar(void)
 {
     g_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
@@ -364,13 +363,13 @@ static void recreate_bar(void)
     if (g_exiting)
         return;
     if (g_hwnd && IsWindow(g_hwnd))
-        DestroyWindow(g_hwnd);       /* WM_DESTROY nollställer g_hwnd */
+        DestroyWindow(g_hwnd);       /* WM_DESTROY clears g_hwnd. */
     g_hwnd = NULL;
     diag("Återskapar mätaren (aktivitetsfältet har skapats på nytt)");
     create_bar();
 }
 
-/* Är den inbäddade mätaren borta, eller sitter den kvar i ett aktivitetsfält som inte längre finns? */
+/* Is the meter missing or attached to a taskbar that no longer exists? */
 static BOOL bar_lost(void)
 {
     if (!g_hwnd || !IsWindow(g_hwnd))
@@ -381,8 +380,9 @@ static BOOL bar_lost(void)
     return tb && GetAncestor(g_hwnd, GA_PARENT) != tb;
 }
 
-/* Osynligt fönster på toppnivå. Tar emot det som bara skickas till fönster på toppnivå (TaskbarCreated,
-   WM_SETTINGCHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_CLOSE från en ny version) och äger högerklicksmenyn. */
+/* Invisible top-level window. It owns the context menu and receives top-level broadcasts
+   (TaskbarCreated, WM_SETTINGCHANGE, WM_DISPLAYCHANGE and WM_ENDSESSION) and WM_CLOSE from a newer
+   instance. */
 static LRESULT CALLBACK hostproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == g_msgTaskbarCreated && g_msgTaskbarCreated) {
@@ -399,12 +399,12 @@ static LRESULT CALLBACK hostproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             recreate_bar();
         return 0;
 
-    case WM_APP + 1:                    /* starta om som administratör (från menyn) */
+    case WM_APP + 1:                    /* Restart as administrator from the menu. */
         g_restartElevated = TRUE;
         exit_app();
         return 0;
 
-    case WM_CLOSE:                      /* en ny version tar över, eller installationsprogrammet (--quit) */
+    case WM_CLOSE:                      /* A newer version takes over, or the installer requested --quit. */
         exit_app();
         return 0;
 
@@ -413,7 +413,7 @@ static LRESULT CALLBACK hostproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DISPLAYCHANGE:
-    case WM_SETTINGCHANGE:              /* barnfönster får inte de här, så skicka vidare till den inbäddade mätaren */
+    case WM_SETTINGCHANGE:              /* Forward these messages to the embedded meter because child windows do not receive them. */
         if (g_hwnd && g_embedded)
             SendMessageW(g_hwnd, msg, wp, lp);
         return 0;
@@ -429,7 +429,7 @@ static LRESULT CALLBACK hostproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-/* Stäng mätare som redan körs (även den gamla "Resursmätare") – den nya tar över. */
+/* Close any running meters, including the legacy Resursmätare, before taking over. */
 static void close_old_instances(void)
 {
     static const WCHAR *classes[] = { L"ResourceMonitorWnd", L"ResursmatareWnd" };
@@ -458,16 +458,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
     g_elevated = is_elevated();
     BOOL askedForAdmin = cmdLine && wcsstr(cmdLine, ARG_ADMIN) != NULL;
 
-    /* Har drivrutinen och modulen installerats men vi körs utan adminrättigheter:
-       starta om som administratör (ett UAC-fönster) så att CPU-temperaturen kan läsas. */
+    /* When the driver and module are present, request elevation to read the CPU temperature. */
     diag("Startar ResourceMonitor (admin=%d, %s)", g_elevated, askedForAdmin ? "startad som admin" : "vanlig start");
 
-    /* Kommandon för installationsprogrammet */
-    if (cmdLine && wcsstr(cmdLine, L"--quit")) {               /* stäng en mätare som körs */
+    /* Installer commands */
+    if (cmdLine && wcsstr(cmdLine, L"--quit")) {               /* Close the running meter. */
         close_old_instances();
         return 0;
     }
-    if (cmdLine && wcsstr(cmdLine, L"--autostart on")) {       /* installatören körs som admin */
+    if (cmdLine && wcsstr(cmdLine, L"--autostart on")) {       /* The installer runs as administrator. */
         return autostart_set(TRUE) ? 0 : 1;
     }
     if (cmdLine && wcsstr(cmdLine, L"--autostart off"))
@@ -478,7 +477,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
         diag("UAC nekades – kör vidare utan CPU-temperatur");
     }
 
-    /* En mätare som redan körs (ny eller gammal version) stängs – den här tar över */
+    /* Close the previous instance so this one can take over, including upgrades from older versions. */
     close_old_instances();
     g_mutex = CreateMutexW(NULL, TRUE, L"Local\\ResourceMonitor_SingleInstance");
     if (g_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -522,11 +521,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
     RegisterClassExW(&pc);
 
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-    /* Låt Utforskaren (vanlig behörighet) skicka TaskbarCreated till oss även när vi är administratör */
+    /* Allow Explorer at normal integrity to send TaskbarCreated even when the meter is elevated. */
     ChangeWindowMessageFilter(g_msgTaskbarCreated, MSGFLT_ADD);
-    ChangeWindowMessageFilter(WM_CLOSE, MSGFLT_ADD);   /* så att en ny version kan ta över även utan adminrättigheter */
+    ChangeWindowMessageFilter(WM_CLOSE, MSGFLT_ADD);   /* Allow a newer version to take over without administrator privileges. */
 
-    /* Värdfönstret visas aldrig. Det är inget meddelandefönster (HWND_MESSAGE), eftersom sådana inte får TaskbarCreated. */
+    /* The host stays hidden. It must be a top-level window because message-only windows do not receive
+       TaskbarCreated. */
     g_host = CreateWindowExW(WS_EX_TOOLWINDOW, HOST_CLASS, APP_TITLE, WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
 
     g_light = read_light_theme();
@@ -565,7 +565,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
         DispatchMessageW(&msg);
     }
 
-    net_etw_shutdown();                 /* ETW-sessioner lever kvar efter processen om de inte stoppas */
+    net_etw_shutdown();                 /* ETW sessions can outlive their process unless explicitly stopped. */
     free_buffers();
     if (g_mutex) { ReleaseMutex(g_mutex); CloseHandle(g_mutex); g_mutex = NULL; }
     if (g_restartElevated)

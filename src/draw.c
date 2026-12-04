@@ -1,19 +1,19 @@
 #include "rm.h"
 
 /* ------------------------------------------------------------------------- */
-/* Fönster, typsnitt och ritning */
+/* Windows, fonts and drawing */
 
-HWND   g_hwnd;                /* mätaren; barnfönster i aktivitetsfältet när g_embedded */
-HWND   g_host;                /* osynligt fönster på toppnivå: tar emot TaskbarCreated m.m. och äger menyn */
-BOOL   g_embedded;            /* mätaren ligger inbäddad i Shell_TrayWnd och följer med fältet in i band 6 */
-BOOL   g_exiting;             /* vi avslutar själva – annars betyder WM_DESTROY att Utforskaren försvann */
+HWND   g_hwnd;                /* The meter is a taskbar child window when g_embedded is set. */
+HWND   g_host;                /* Invisible top-level window that receives TaskbarCreated and owns the menu. */
+BOOL   g_embedded;            /* The embedded meter follows Shell_TrayWnd into window band 6. */
+BOOL   g_exiting;             /* We initiated shutdown. Otherwise WM_DESTROY means Explorer disappeared. */
 UINT   g_dpi = 96;
 static int    g_w = 1, g_h = 1;
 BOOL   g_light;
 BOOL   g_hidden;
 BOOL   g_dragging;
 BOOL   g_hasPos;
-int    g_hoverBlk = -1;       /* block under musen som går att klicka på (CPU, GPU, RAM) */
+int    g_hoverBlk = -1;       /* Clickable block under the mouse (CPU, GPU or RAM). */
 static int    g_offRight, g_offBottom;
 UINT   g_msgTaskbarCreated;
 
@@ -23,14 +23,14 @@ static HGDIOBJ g_outOld, g_maskOld;
 static DWORD  *g_outBits, *g_maskBits;
 static int     g_bufW, g_bufH;
 
-/* Typsnitt: Barlow Condensed (SIL OFL) med tabellsiffror infrusna, omdöpt till "RM Broadcast …".
- * Inbakat i exe-filen och laddat bara för den här processen – inget installeras i Windows. */
+/* Barlow Condensed (SIL OFL) with tabular digits baked in and renamed to RM Broadcast. Load the
+   embedded font only for this process. */
 #define FONT_VAL L"RM Broadcast Bold"
 
-static HFONT g_fCap, g_fVal, g_fSub;   /* rubrik (CPU), värde (30), detalj (48°, %, GB) */
+static HFONT g_fCap, g_fVal, g_fSub;   /* Heading (CPU), value (30) and detail (48 degrees, percent or GB). */
 static int   g_capAsc, g_capH, g_valAsc, g_track;
 
-/* Fem block: CPU, GPU, RAM, C:, NÄTVERK (ned + upp) */
+/* Five blocks: CPU, GPU, RAM, C: and network (download and upload). */
 int g_bx[NBLK], g_bw[NBLK];
 static int g_arrW, g_arrH, g_arrGap, g_netGap, g_netValW;
 int g_capBase, g_valBase, g_barY, g_barH, g_padX, g_gap;
@@ -175,7 +175,7 @@ HFONT create_font(const WCHAR *face, int tenthsPt, BYTE quality)
     GetTextFaceW(dc, LF_FACESIZE, got);
     SelectObject(dc, old);
     ReleaseDC(NULL, dc);
-    if (_wcsicmp(got, face) != 0) {      /* typsnittet saknas – Segoe UI hellre än Windows reservval */
+    if (_wcsicmp(got, face) != 0) {      /* Use Segoe UI as the fallback when the embedded font is missing. */
         DeleteObject(f);
         f = CreateFontW(-MulDiv(tenthsPt, (int)g_dpi, 720), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, quality,
@@ -203,21 +203,21 @@ static int text_w_ex(HDC dc, HFONT f, int extra, const WCHAR *s)
 {
     int dw;
     if ((f == g_fCap || f == g_fVal || f == g_fSub) && dw_measure(f, s, extra, &dw))
-        return dw;                       /* mätarens text ritas med DirectWrite – mät likadant */
+        return dw;                       /* Measure with DirectWrite to match the meter's text rendering. */
     SIZE sz;
     HGDIOBJ old = SelectObject(dc, f);
     int oldExtra = SetTextCharacterExtra(dc, extra);
     BOOL ok = GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
     SetTextCharacterExtra(dc, oldExtra);
     SelectObject(dc, old);
-    return ok ? sz.cx - (extra > 0 ? extra : 0) : 0;   /* sista tecknet behöver ingen spärrning */
+    return ok ? sz.cx - (extra > 0 ? extra : 0) : 0;   /* The last character needs no extra letter spacing. */
 }
 
 int text_w(HDC dc, HFONT f, const WCHAR *s) { return text_w_ex(dc, f, 0, s); }
 
 static const WCHAR *k_capText[NBLK] = { L"CPU", L"GPU", L"RAM", L"System disk", L"Network" };
 
-/* Mallar för fasta blockbredder (så att inget hoppar när siffrorna ändras) */
+/* Fixed-width block templates prevent the layout from shifting as values change. */
 static void layout(int taskbarH)
 {
     if (taskbarH == g_layoutTaskbarH) return;
@@ -231,7 +231,7 @@ static void layout(int taskbarH)
     SelectObject(dc, old);
 
     int u = (int)g_dpi;
-    g_track = 0;                             /* rubrikerna skrivs i gemener/versaler – ingen spärrning */
+    g_track = 0;                             /* Mixed-case headings use no additional letter spacing. */
     g_capAsc = tc.tmAscent - tc.tmInternalLeading / 2;
     g_capH = g_capAsc + MulDiv(2, u, 96);
     g_valAsc = tv.tmAscent - tv.tmInternalLeading;
@@ -249,7 +249,7 @@ static void layout(int taskbarH)
     g_bw[0] = max2(capW[0] + gapLabel + tempW, text_w(dc, g_fVal, L"100") + gapSuffix + subPct);
     g_bw[1] = max2(capW[1] + gapLabel + tempW, text_w(dc, g_fVal, L"100") + gapSuffix + subPct);
     g_bw[2] = max2(capW[2] + gapLabel + text_w(dc, g_fSub, L"free"), text_w(dc, g_fVal, L"99.9") + gapSuffix + subGB);
-    /* Nätverk: ▼ 245,3   ▲ 12,1 */
+    /* Network: download 245.3, upload 12.1. */
     g_arrW = MulDiv(7, u, 96);
     g_arrH = MulDiv(6, u, 96);
     g_arrGap = MulDiv(4, u, 96);
@@ -267,8 +267,8 @@ static void layout(int taskbarH)
         g_bx[i] = g_bx[i - 1] + g_bw[i - 1] + g_gap;
     g_w = g_bx[NBLK - 1] + g_bw[NBLK - 1] + g_padX;
 
-    /* Vertikalt: rubrikrad, värderad, tunn stapel */
-    int gap1 = MulDiv(2, u, 96), gap2 = MulDiv(5, u, 96);   /* som i design B */
+    /* Vertical layout: heading, value and thin bar. */
+    int gap1 = MulDiv(2, u, 96), gap2 = MulDiv(5, u, 96);   /* As in design B. */
     int total = g_capH + gap1 + g_valAsc + gap2 + g_barH;
     g_h = taskbarH > total + MulDiv(8, u, 96) ? taskbarH : total + MulDiv(12, u, 96);
     int top = (g_h - total) / 2;
@@ -278,7 +278,7 @@ static void layout(int taskbarH)
     g_layoutTaskbarH = taskbarH;
 }
 
-/* ---- Ritning med förmultiplicerad alfa ---- */
+/* Drawing with premultiplied alpha */
 
 static void blend_px(DWORD *px, COLORREF c, int a)
 {
@@ -293,7 +293,7 @@ static void blend_px(DWORD *px, COLORREF c, int a)
     *px = ((DWORD)oa << 24) | ((DWORD)orr << 16) | ((DWORD)og << 8) | (DWORD)ob;
 }
 
-/* Fylld rektangel med rundade hörn (radie r) – kantutjämnad med 4x4 översampling i hörnen */
+/* Fill a rounded rectangle of radius r. Supersample the corners on a 4 by 4 grid. */
 static void fill_rrect(int x, int y, int w, int h, int r, COLORREF c, int alpha)
 {
     if (w <= 0 || h <= 0) return;
@@ -319,7 +319,7 @@ static void fill_rrect(int x, int y, int w, int h, int r, COLORREF c, int alpha)
     }
 }
 
-/* Liten triangel (pil) – nedåt eller uppåt – kantutjämnad med 4x4 översampling */
+/* Draw a small up or down arrow with 4 by 4 supersampling. */
 static void fill_tri(int x, int y, int w, int h, BOOL down, COLORREF c)
 {
     if (w <= 0 || h <= 0) return;
@@ -338,11 +338,9 @@ static void fill_tri(int x, int y, int w, int h, BOOL down, COLORREF c)
     }
 }
 
-/* ---- Text via DirectWrite ----
-   Mätaren är ett genomskinligt fönster, så ClearType går inte att använda. DirectWrite ger ändå
-   betydligt renare gråskaletext än GDI: bättre konturer och samma kontrastförstärkning som Windows
-   egen text. Texten ritas i en mask med rätt polaritet för temat (ljus text på mörkt eller mörk
-   text på ljust), och masken blir alfa. Saknas DirectWrite används GDI med en kontrastkurva. */
+/* The translucent meter cannot use ClearType. DirectWrite renders grayscale outlines with the same
+   contrast enhancement as Windows text. Render into a mask with the polarity of the current theme and
+   use the mask as alpha. When DirectWrite is unavailable, apply a contrast curve to the GDI mask. */
 
 static IDWriteFactory            *g_dwf;
 static IDWriteGdiInterop         *g_dwi;
@@ -362,8 +360,8 @@ static const GUID kIID_IDWriteFactory = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0x
 
 static void gdi_lut_init(void)
 {
-    /* GDI:s gråskaletäckning används annars rakt av som alfa – tunt och grått mot mörk bakgrund.
-       Kurvan ger fastare kanter, ungefär som Windows kontrastförstärkning. */
+    /* GDI grayscale coverage used directly as alpha looks thin on a dark background. The curve
+       sharpens the edges much like Windows contrast enhancement. */
     for (int i = 0; i < 256; i++)
         g_gdiLut[i] = (BYTE)lround(255.0 * pow(i / 255.0, 1.0 / 1.45));
 }
@@ -405,7 +403,7 @@ static void dw_fonts_reset(void)
     }
 }
 
-/* DirectWrite-typsnittet för en GDI-font (samma inbäddade Barlow). NULL = använd GDI. */
+/* DirectWrite face for the corresponding GDI font (the same embedded Barlow). NULL selects GDI. */
 static DwFont *dw_font(HFONT f)
 {
     if (!f || !dw_init()) return NULL;
@@ -435,7 +433,7 @@ static DwFont *dw_font(HFONT f)
 
 #define DW_MAXG 64
 
-/* Glyfer och avancemang (GDI-kompatibla heltal – håller tecknen i pixelrutnätet) */
+/* Glyphs and GDI-compatible integer advances keep text aligned to the pixel grid. */
 static int dw_glyphs(const DwFont *d, const WCHAR *s, int extra, UINT16 *gi, FLOAT *adv, float *width)
 {
     UINT32 cp[DW_MAXG];
@@ -456,7 +454,7 @@ static int dw_glyphs(const DwFont *d, const WCHAR *s, int extra, UINT16 *gi, FLO
     return n;
 }
 
-/* Bredd med DirectWrite; FALSE = mät med GDI */
+/* Measure the width with DirectWrite. FALSE tells the caller to use GDI. */
 static BOOL dw_measure(HFONT f, const WCHAR *s, int extra, int *w)
 {
     DwFont *d = dw_font(f);
@@ -494,7 +492,7 @@ static BOOL dw_target(int w, int h)
             return FALSE;
         g_dwBits = (DWORD *)ds.dsBm.bmBits;
         g_dwStride = ds.dsBm.bmWidthBytes / 4;
-        /* Radordningen provas i stället för att läsas ur biHeight (GetObject rapporterar den olika) */
+        /* Probe the row order because GetObject reports biHeight inconsistently. */
         RECT all = { 0, 0, w, h };
         FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
         SetPixelV(dc, 0, 0, RGB(255, 255, 255));
@@ -504,7 +502,7 @@ static BOOL dw_target(int w, int h)
     return TRUE;
 }
 
-/* Ritar texten med DirectWrite och lägger den i utbufferten. FALSE = rita med GDI i stället. */
+/* Draw the text with DirectWrite into the output buffer. FALSE tells the caller to use GDI. */
 static BOOL dw_draw(const WCHAR *s, HFONT f, int extra, int x, int y, UINT align, COLORREF c, int alpha)
 {
     DwFont *d = dw_font(f);
@@ -536,13 +534,13 @@ static BOOL dw_draw(const WCHAR *s, HFONT f, int extra, int x, int y, UINT align
         return FALSE;
     GdiFlush();
 
-    int x0 = 0, x1 = g_bufW, y0 = 0, y1 = g_bufH;     /* hela ytan – billigt och oberoende av blackbox */
+    int x0 = 0, x1 = g_bufW, y0 = 0, y1 = g_bufH;     /* Scanning the whole surface is cheap and independent of the glyph bounding box. */
     (void)box;
     for (int py = y0; py < y1; py++) {
         const DWORD *row = g_dwBits + (size_t)(g_dwTopDown ? py : g_dwH - 1 - py) * (size_t)g_dwStride;
         DWORD *out = g_outBits + (size_t)py * (size_t)g_bufW;
         for (int px = x0; px < x1; px++) {
-            int v = (int)((row[px] >> 8) & 0xFF);          /* grön kanal = täckning */
+            int v = (int)((row[px] >> 8) & 0xFF);          /* The green channel holds coverage. */
             int m = g_light ? 255 - v : v;
             if (m) blend_px(&out[px], c, m * alpha / 255);
         }
@@ -552,7 +550,7 @@ static BOOL dw_draw(const WCHAR *s, HFONT f, int extra, int x, int y, UINT align
 
 typedef struct { const WCHAR *s; int x, y; UINT align; HFONT font; int extra; COLORREF c; } Text;
 
-/* Kantutjämnad text: ritas vit i en mask och färgas sedan in i utbufferten. */
+/* Draw white antialiased text into a mask, then color it in the output buffer. */
 static void draw_text(const Text *t, int dx, int dy, COLORREF c, int alpha)
 {
     if (dw_draw(t->s, t->font, t->extra, t->x + dx, t->y + dy, t->align, c, alpha))
@@ -620,7 +618,7 @@ void render(void)
 
     int n = g_bufW * g_bufH;
     for (int i = 0; i < n; i++)
-        g_outBits[i] = 0x01000000;          /* alfa 1: osynligt men klickbart */
+        g_outBits[i] = 0x01000000;          /* Alpha 1 keeps the surface invisible but clickable. */
 
     SetBkMode(g_maskDC, TRANSPARENT);
     SetTextColor(g_maskDC, RGB(255, 255, 255));
@@ -633,7 +631,7 @@ void render(void)
     LONG down = get(&g_netDown), up = get(&g_netUp);
     LONG downPct = get(&g_netDownPct), upPct = get(&g_netUpPct);
 
-    /* Hover på CPU-, GPU-, RAM- och nätverksblocken visar att det går att klicka */
+    /* Highlight the CPU, GPU, RAM and network blocks on hover to show they are clickable. */
     if (g_hoverBlk >= 0) {
         int m = MulDiv(5, (int)g_dpi, 96);
         int vy = MulDiv(4, (int)g_dpi, 96);
@@ -658,7 +656,7 @@ void render(void)
     int sfx = MulDiv(2, (int)g_dpi, 96);
     COLORREF upCol = g_light ? RGB(0x5F, 0x66, 0x70) : RGB(0x9C, 0xA3, 0xAE);
 
-    /* CPU, GPU, RAM, C:: rubrik + detalj, värde + enhet */
+    /* CPU, GPU, RAM and C: each have a heading and detail, plus a value and unit. */
     const WCHAR *values[4] = { vCpu, vGpu, vRam, vDisk };
     const WCHAR *suffix[4] = { L"%", L"%", L"GB", diskUnit };
     const WCHAR *right[4]  = { tCpu, tGpu, L"free", L"free" };
@@ -677,7 +675,7 @@ void render(void)
         texts[k++] = (Text){ suffix[i], x + text_w(dc, g_fVal, values[i]) + sfx, g_valBase, TA_LEFT, g_fSub, 0, p.sub };
     }
 
-    /* NÄTVERK: ▼ ned   ▲ upp, med var sin stapel */
+    /* Network download and upload each have a separate arrow and bar. */
     int nx = g_bx[BLK_NET], nr = g_bx[BLK_NET] + g_bw[BLK_NET];
     int halfW = (g_bw[BLK_NET] - g_netGap) / 2;
     int ux = nx + halfW + g_netGap;
@@ -696,7 +694,7 @@ void render(void)
     fill_tri(nx, arrY, g_arrW, g_arrH, TRUE, p.accent);
     fill_tri(ux, arrY, g_arrW, g_arrH, FALSE, upCol);
 
-    /* Tunna staplar under värdena */
+    /* Thin bars underneath the values. */
     for (int i = 0; i < 4; i++) {
         fill_rrect(g_bx[i], g_barY, g_bw[i], g_barH, g_barH / 2, p.track, p.trackA);
         if (bars[i] != NOVAL && bars[i] > 0) {
@@ -721,7 +719,7 @@ void render(void)
     UpdateLayeredWindow(g_hwnd, NULL, NULL, &size, g_outDC, &src, 0, &bf, ULW_ALPHA);
 }
 
-/* Ligger aktivitetsfältet ovanför oss i z-ordningen? */
+/* Is the taskbar above us in the Z order? */
 BOOL taskbar_above_us(void)
 {
     HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
@@ -732,9 +730,9 @@ BOOL taskbar_above_us(void)
     return FALSE;
 }
 
-/* När Sök eller Start öppnas flyttar Windows aktivitetsfältet till fönsterlager (band) 6 och låter det ligga kvar där
-   så länge fältet är aktivt. Ett vanligt fönster i band 1 kan aldrig läggas ovanför det, hur TOPMOST det än är.
-   Som barnfönster i Shell_TrayWnd har mätaren inget eget band – den ritas som en del av fältet och följer med. */
+/* When Search or Start opens, Windows raises the active taskbar into window band 6. A topmost window
+   in band 1 cannot cover it. As a child of Shell_TrayWnd, the meter draws inside the taskbar and
+   follows it between bands. */
 BOOL embed_in_taskbar(HWND w)
 {
     HWND tb = FindWindowW(L"Shell_TrayWnd", NULL);
@@ -743,7 +741,7 @@ BOOL embed_in_taskbar(HWND w)
     SetWindowLongW(w, GWL_EXSTYLE, GetWindowLongW(w, GWL_EXSTYLE) & ~WS_EX_TOPMOST);
     SetParent(w, tb);
     BOOL ok = GetAncestor(w, GA_PARENT) == tb;
-    if (!ok) {                       /* gick inte: tillbaka till ett vanligt fönster överst */
+    if (!ok) {                       /* Embedding failed. Restore the topmost window. */
         SetParent(w, NULL);
         SetWindowLongW(w, GWL_STYLE, (GetWindowLongW(w, GWL_STYLE) & ~WS_CHILD) | WS_POPUP);
         SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -752,7 +750,7 @@ BOOL embed_in_taskbar(HWND w)
     return ok;
 }
 
-/* Ligger ett syskon i aktivitetsfältet ovanför den inbäddade mätaren? */
+/* Is another taskbar child above the embedded meter? */
 BOOL sibling_above_us(void)
 {
     return GetWindow(g_hwnd, GW_HWNDPREV) != NULL;
@@ -804,8 +802,8 @@ void place(void)
     GetWindowRect(g_hwnd, &wr);
 
     if (g_embedded) {
-        /* Ett barnfönster syns bara inom föräldern: håll mätaren inom aktivitetsfältet, även om ett sparat läge
-           från tiden som vanligt fönster ligger utanför. Barnfönster placeras relativt fältet. */
+        /* A child is visible only inside its parent. Keep the meter inside the taskbar even if its
+           saved top-level position is outside. Child coordinates are relative to the taskbar. */
         if (x + g_w > tb.right) x = tb.right - g_w;
         if (x < tb.left) x = tb.left;
         if (y + g_h > tb.bottom) y = tb.bottom - g_h;

@@ -4,7 +4,8 @@ int max2(int a, int b) { return a > b ? a : b; }
 int min2(int a, int b) { return a < b ? a : b; }
 
 /* ------------------------------------------------------------------------- */
-/* Mätvärden (x10, NOVAL = saknas). Skrivs av mättrådar, läses av fönstertråden. */
+/* Samples are stored in tenths. NOVAL marks a missing reading. Sampling threads write these values and
+   the UI thread reads them. */
 
 volatile LONG g_cpuLoad    = NOVAL;
 volatile LONG g_cpuTemp    = NOVAL;
@@ -12,16 +13,16 @@ volatile LONG g_gpuLoad    = NOVAL;
 volatile LONG g_gpuTemp    = NOVAL;
 volatile LONG g_ramFree    = NOVAL;   /* GB x10 */
 volatile LONG g_ramUsedPct = NOVAL;   /* % x10 */
-volatile LONG g_diskFree   = NOVAL;   /* GB x10 ledigt på C: */
+volatile LONG g_diskFree   = NOVAL;   /* Free space on C: in tenths of a GB. */
 volatile LONG g_diskUsedPct = NOVAL;  /* % x10 */
 volatile LONG g_netDown    = NOVAL;   /* Mbit/s x10 */
 volatile LONG g_netUp      = NOVAL;
-volatile LONG g_netDownPct = NOVAL;   /* stapel, % x10 (logaritmisk mot länkhastigheten) */
+volatile LONG g_netDownPct = NOVAL;   /* Bar length in tenths of a percent, on a logarithmic scale relative to link speed. */
 volatile LONG g_netUpPct   = NOVAL;
 volatile LONG g_coreCount;
-volatile LONG g_coreLoad[MAX_CORES];  /* % x10 per logisk kärna */
-volatile LONG g_coreTemp[MAX_CORES];  /* °C x10 per logisk kärna (PawnIO) */
-volatile LONG g_tempSource;           /* 0 = ingen, 1 = PawnIO, 2 = LibreHardwareMonitor */
+volatile LONG g_coreLoad[MAX_CORES];  /* Load per logical processor in tenths of a percent. */
+volatile LONG g_coreTemp[MAX_CORES];  /* Temperature per logical processor in tenths of a degree Celsius (PawnIO). */
+volatile LONG g_tempSource;           /* 0 = unavailable, 1 = Intel package and cores, 2 = WMI, 3 = AMD package. */
 
 void put(volatile LONG *dst, double v)
 {
@@ -34,7 +35,7 @@ LONG get(volatile LONG *src)
 }
 
 /* ------------------------------------------------------------------------- */
-/* CPU-last och RAM */
+/* CPU load and RAM */
 
 static PDH_HQUERY   g_pdhQuery;
 static PDH_HCOUNTER g_pdhCounter;
@@ -104,12 +105,12 @@ static void ram_sample(void)
     put(&g_ramUsedPct, 100.0 * (double)(ms.ullTotalPhys - ms.ullAvailPhys) / (double)ms.ullTotalPhys);
 }
 
-/* Ledigt utrymme på systemdisken (C:) */
+/* Free space on the system drive. */
 static void disk_sample(void)
 {
     WCHAR root[MAX_PATH] = L"C:\\";
     WCHAR win[MAX_PATH];
-    if (GetWindowsDirectoryW(win, MAX_PATH) >= 2 && win[1] == L':') {   /* Windows-disken, normalt C: */
+    if (GetWindowsDirectoryW(win, MAX_PATH) >= 2 && win[1] == L':') {   /* The Windows drive, usually C:. */
         root[0] = win[0];
     }
     ULARGE_INTEGER freeToUs, total, totalFree;
@@ -123,7 +124,7 @@ static void disk_sample(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Last per logisk kärna */
+/* Load per logical processor. */
 
 typedef struct {
     LARGE_INTEGER IdleTime, KernelTime, UserTime, DpcTime, InterruptTime;
@@ -166,19 +167,19 @@ static void cores_sample(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Detaljer för GPU- och RAM-rutorna. Mäts bara medan en sådan ruta är öppen, i en egen
-   tråd, så att den vanliga mätningen aldrig väntar på processlistan eller PDH. */
+/* Collect GPU and RAM details on a dedicated thread while the corresponding panel is open. Regular
+   sampling can continue while process enumeration or PDH waits. */
 
 
 CRITICAL_SECTION g_detLock;
 GpuDetail        g_gpuDet;
 RamDetail        g_ramDet;
-volatile LONG    g_detWant;     /* 0 = ingen, 1 = GPU, 2 = RAM, 3 = nätverk */
-volatile LONG    g_detSeq;      /* ökar efter varje ny mätning */
-HANDLE           g_detEvent;    /* väcker tråden direkt när en ruta öppnas */
+volatile LONG    g_detWant;     /* 0 = none, 1 = GPU, 2 = RAM, 3 = network. */
+volatile LONG    g_detSeq;      /* Incremented after each new sample. */
+HANDLE           g_detEvent;    /* Wake the thread as soon as a panel opens. */
 
-/* Processlistan via NtQuerySystemInformation(SystemProcessInformation): alla processer med
-   namn och privat arbetsminne i ett enda anrop, utan att öppna några processer. */
+/* NtQuerySystemInformation(SystemProcessInformation) returns all process names and private working
+   sets in one call, without opening individual processes. */
 
 static BYTE  *g_procBuf;
 static ULONG  g_procBufLen;
@@ -220,7 +221,7 @@ void proc_name(const SysProc *p, WCHAR *out, int cap)
     if (n <= 0) lstrcpynW(out, (ULONG_PTR)p->UniqueProcessId == 4 ? L"System" : L"?", cap);
 }
 
-/* Summerar per programnamn och plockar ut de största. */
+/* Group by application name and select the largest totals. */
 #define MAX_GROUPS 512
 static TopItem g_groups[MAX_GROUPS];
 
@@ -251,7 +252,7 @@ int group_top(int n, TopItem *out, int max, double minValue)
                 best = i;
         if (best < 0) break;
         out[k++] = g_groups[best];
-        g_groups[best].count = 0;                   /* tagen */
+        g_groups[best].count = 0;                   /* Already selected. */
     }
     return k;
 }
@@ -290,7 +291,7 @@ static void ram_detail_sample(RamDetail *d)
         proc_name(p, name, 40);
         n = group_add(n, name, (double)p->WorkingSetPrivateSize.QuadPart / GB_D);
     }
-    d->nTop = group_top(n, d->top, TOP_N, 1.0 / 1024.0);   /* minst 1 MB */
+    d->nTop = group_top(n, d->top, TOP_N, 1.0 / 1024.0);   /* At least 1 MB. */
 }
 
 DWORD WINAPI detail_thread(LPVOID unused)
@@ -301,9 +302,9 @@ DWORD WINAPI detail_thread(LPVOID unused)
     for (;;) {
         LONG want = get(&g_detWant);
         if (want == 1 && prevWant != 1)
-            g_detailEngines.samples = 0;                         /* ny ruta: mät från nu, inte sedan förra gången */
+            g_detailEngines.samples = 0;                         /* Start a fresh sample interval when a panel opens. */
         if (want != 3 && prevWant == 3)
-            net_etw_stop();                           /* nätverksloggningen körs bara medan rutan är öppen */
+            net_etw_stop();                           /* Trace network traffic only while the panel is open. */
         if (want == 3 && prevWant != 3)
             net_detail_reset();
         prevWant = want;
@@ -329,7 +330,7 @@ DWORD WINAPI detail_thread(LPVOID unused)
         if (want) {
             idleWait = 15000;
             InterlockedIncrement(&g_detSeq);
-        } else if (idleWait == 0) {          /* släpp PDH-frågan och minnet när rutorna är stängda */
+        } else if (idleWait == 0) {          /* Release the PDH query and its memory when the panels close. */
             idleWait = INFINITE;
             gpu_eng_close(&g_detailEngines);
             if (g_procBuf) { HeapFree(GetProcessHeap(), 0, g_procBuf); g_procBuf = NULL; g_procBufLen = 0; }
@@ -341,7 +342,7 @@ DWORD WINAPI detail_thread(LPVOID unused)
     return 0;
 }
 
-/* Mättråd för CPU, RAM, GPU, nätverk och kärnor – en gång i sekunden. */
+/* Sample CPU, RAM, GPU, network and per-core load once per second. */
 DWORD WINAPI sampler_thread(LPVOID unused)
 {
     (void)unused;
@@ -349,7 +350,7 @@ DWORD WINAPI sampler_thread(LPVOID unused)
     int diskTick = 0;
 
     for (;;) {
-        if (diskTick-- <= 0) {           /* disken ändras långsamt – var 10:e sekund räcker */
+        if (diskTick-- <= 0) {           /* Free disk space changes slowly. Sample it every ten seconds. */
             disk_sample();
             diskTick = 10;
         }

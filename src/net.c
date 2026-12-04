@@ -1,8 +1,8 @@
 #include "rm.h"
 
 /* ------------------------------------------------------------------------- */
-/* Nätverk: mäter kortet som har standardvägen ut på internet (det som faktiskt används).
-   Saknas det (offline) summeras alla fysiska kort som är uppe. */
+/* Use the adapter with the default Internet route. When offline, add up the traffic on all active
+   physical adapters. */
 
 static NET_IFINDEX g_netIf;
 static ULONGLONG   g_netIfCheckedAt;
@@ -18,7 +18,7 @@ static NET_IFINDEX net_default_if(void)
     struct sockaddr_in a;
     ZeroMemory(&a, sizeof a);
     a.sin_family = AF_INET;
-    a.sin_addr.s_addr = 0x08080808;          /* 8.8.8.8 – samma i alla byteordningar */
+    a.sin_addr.s_addr = 0x08080808;          /* 8.8.8.8 has the same representation in either byte order. */
     DWORD idx = 0;
     if (GetBestInterfaceEx((struct sockaddr *)&a, &idx) == NO_ERROR)
         return idx;
@@ -47,7 +47,7 @@ void net_sample(void)
             g_netLogAt = now + 30000;
         }
     }
-    if (g_netLogAt && now >= g_netLogAt) {   /* en kontroll 30 s senare: rör sig räknarna? */
+    if (g_netLogAt && now >= g_netLogAt) {   /* Check 30 seconds later whether the counters have advanced. */
         diag("Nätverk efter 30 s: ned %.2f / upp %.2f Mbit/s", get(&g_netDown) / 10.0, get(&g_netUp) / 10.0);
         g_netLogAt = 0;
     }
@@ -108,14 +108,14 @@ void net_sample(void)
     g_netInit = TRUE;
 }
 
-/* ---- Nätverksrutan: de adresser som drar mest trafik just nu ----
-   Windows egen händelselogg för nätverket (ETW, Microsoft-Windows-Kernel-Network) – samma källa som
-   Resursövervakaren. Varje skickat och mottaget TCP- och UDP-paket kommer med storlek, motpartens
-   adress och process-id. Loggningen körs bara medan rutan är öppen och kräver administratör. */
+/* Network panel. Show the remote addresses with the most traffic. Windows Resource Monitor uses the
+   same ETW provider, Microsoft-Windows-Kernel-Network. Each TCP or UDP send or receive event includes
+   the byte count, remote address and process ID. Tracing requires administrator privileges and runs
+   only while the panel is open. */
 
-#define NF_CAP  2048                     /* flöden (adress + process) per mätintervall, tvåpotens */
-#define NA_MAX  256                      /* adresser som följs mellan intervallen */
-#define NN_MAX  512                      /* namncache */
+#define NF_CAP  2048                     /* Flows (address and process) per sample interval. The table size must be a power of two. */
+#define NA_MAX  256                      /* Addresses tracked across intervals. */
+#define NN_MAX  512                      /* Name cache. */
 #define ETW_SESSION L"ResourceMonitorNetwork"
 
 
@@ -124,19 +124,19 @@ NetDetail g_netDet;
 typedef struct { BYTE used, v6; BYTE addr[16]; DWORD pid; ULONG64 down, up; } NetFlow;
 
 static SRWLOCK     g_flowLock = SRWLOCK_INIT;
-static NetFlow     g_flows[NF_CAP];      /* fylls av ETW-tråden, töms av detaljtråden */
+static NetFlow     g_flows[NF_CAP];      /* Filled by the ETW thread and drained by the detail thread. */
 static int         g_flowCount;
 static TRACEHANDLE g_etwSession;
 static TRACEHANDLE g_etwTrace = INVALID_PROCESSTRACE_HANDLE;
 static HANDLE      g_etwThread;
 static BOOL        g_etwOn;
-static BOOL        g_etwShutdown;        /* programmet avslutas – starta inte igen */
-CRITICAL_SECTION g_etwLock;       /* start/stopp: detaljtråden och avslutet */
+static BOOL        g_etwShutdown;        /* Shutdown in progress. Do not start a new session. */
+CRITICAL_SECTION g_etwLock;       /* Coordinates start and stop between the detail thread and shutdown. */
 
 static const GUID kKernelNetwork = { 0x7dd42a49, 0x5329, 0x4832, { 0x8d, 0xfd, 0x43, 0xd9, 0x79, 0x15, 0x3a, 0x88 } };
 
-/* Datorns egna adresser – trafik mellan dem räknas inte. Läses när loggningen startar och sedan
-   var 10:e sekund (VPN, nya IPv6-adresser). Skyddas av g_flowLock. */
+/* Exclude traffic between this computer's own addresses. Refresh the list when tracing starts and
+   every ten seconds to pick up VPNs and new IPv6 addresses. Protected by g_flowLock. */
 #define NL_MAX 256
 static BYTE g_localAddr[NL_MAX][16], g_localV6[NL_MAX];
 static int  g_localCount;
@@ -166,7 +166,7 @@ static void net_local_load(void)
     ReleaseSRWLockExclusive(&g_flowLock);
 }
 
-/* Anropas med g_flowLock låst */
+/* Caller holds g_flowLock. */
 static BOOL net_is_local(const BYTE *addr, BYTE v6)
 {
     for (int i = 0; i < g_localCount; i++)
@@ -174,11 +174,11 @@ static BOOL net_is_local(const BYTE *addr, BYTE v6)
     return FALSE;
 }
 
-/* Händelserna: 10/11 TCP skicka/ta emot IPv4, 26/27 TCP IPv6, 42/43 UDP IPv4, 58/59 UDP IPv6.
-   Data: PID (4), storlek (4), daddr, saddr (4 eller 16 vardera), ... – daddr är motparten,
-   men är den en av våra egna adresser tas saddr i stället. */
+/* Send/receive event IDs are 10/11 for TCP IPv4, 26/27 for TCP IPv6, 42/43 for UDP IPv4 and 58/59 for
+   UDP IPv6. The payload starts with PID and size (4 bytes each), then daddr and saddr (4 or 16 bytes
+   each). Use daddr for the peer unless it is a local address, in which case use saddr. */
 #ifdef RM_DIAG
-static volatile LONG g_etwEvents, g_etwUsed;   /* för diagnosloggen */
+static volatile LONG g_etwEvents, g_etwUsed;   /* For the diagnostic log. */
 static volatile LONG g_etwIds[64];
 #define ETW_COUNT(x) InterlockedIncrement(&(x))
 #else
@@ -219,13 +219,13 @@ static VOID WINAPI net_etw_event(PEVENT_RECORD e)
         memcpy(addr, src, 16);
         a6 = s6;
     }
-    DWORD h = 2166136261u;                    /* FNV-1a över adress + pid */
+    DWORD h = 2166136261u;                    /* FNV-1a hash of address and PID. */
     for (int i = 0; i < 16; i++) h = (h ^ addr[i]) * 16777619u;
     h = (h ^ pid) * 16777619u;
     for (int i = 0; i < NF_CAP; i++) {
         NetFlow *f = &g_flows[(h + (DWORD)i) & (NF_CAP - 1)];
         if (!f->used) {
-            if (g_flowCount >= NF_CAP * 3 / 4) break;   /* fullt – ovanligt, tappa paketet */
+            if (g_flowCount >= NF_CAP * 3 / 4) break;   /* Table full. Drop this packet. */
             f->used = 1;
             f->v6 = a6;
             memcpy(f->addr, addr, 16);
@@ -245,7 +245,7 @@ static DWORD WINAPI net_etw_thread(LPVOID unused)
 {
     (void)unused;
     TRACEHANDLE t = g_etwTrace;
-    ProcessTrace(&t, 1, NULL, NULL);          /* returnerar när sessionen stoppas */
+    ProcessTrace(&t, 1, NULL, NULL);          /* Returns when the session stops. */
     return 0;
 }
 
@@ -261,7 +261,7 @@ static void etw_props(EtwProps *ep)
     ep->p.BufferSize = 64;                    /* KB */
     ep->p.MinimumBuffers = 4;
     ep->p.MaximumBuffers = 32;
-    ep->p.FlushTimer = 1;                     /* sekunder */
+    ep->p.FlushTimer = 1;                     /* Seconds. */
     ep->p.LoggerNameOffset = offsetof(EtwProps, name);
 }
 
@@ -285,7 +285,7 @@ void net_etw_stop(void)
     LeaveCriticalSection(&g_etwLock);
 }
 
-/* Stoppar en session som blivit kvar efter en krasch (kräver administratör, annars händer inget) */
+/* Stop a session left by a crash. Without administrator privileges the call has no effect. */
 void net_etw_stop_leftover(void)
 {
     EtwProps ep;
@@ -293,7 +293,7 @@ void net_etw_stop_leftover(void)
     ControlTraceW(0, ETW_SESSION, &ep.p, EVENT_TRACE_CONTROL_STOP);
 }
 
-/* Vid avslut: stoppa och spärra så att detaljtråden inte hinner starta en ny session */
+/* Stop tracing on exit and prevent the detail thread from starting another session. */
 void net_etw_shutdown(void)
 {
     EnterCriticalSection(&g_etwLock);
@@ -302,7 +302,7 @@ void net_etw_shutdown(void)
     net_etw_stop();
 }
 
-/* Startar loggningen. 0 = ok, annars Windows felkod. */
+/* Start tracing. Return zero on success or a Windows error code. */
 static DWORD net_etw_start(void)
 {
     DWORD st = ERROR_SUCCESS;
@@ -314,7 +314,7 @@ static DWORD net_etw_start(void)
     EtwProps ep;
     etw_props(&ep);
     st = StartTraceW(&g_etwSession, ETW_SESSION, &ep.p);
-    if (st == ERROR_ALREADY_EXISTS) {         /* kvar efter en krasch – stoppa och börja om */
+    if (st == ERROR_ALREADY_EXISTS) {         /* A session survived a crash. Stop it and start again. */
         etw_props(&ep);
         ControlTraceW(0, ETW_SESSION, &ep.p, EVENT_TRACE_CONTROL_STOP);
         etw_props(&ep);
@@ -334,7 +334,7 @@ static DWORD net_etw_start(void)
         if (g_etwTrace == INVALID_PROCESSTRACE_HANDLE) st = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
         else if (!(g_etwThread = CreateThread(NULL, 0, net_etw_thread, NULL, 0, NULL))) st = GetLastError();
     }
-    g_etwOn = TRUE;                           /* även vid fel, så att net_etw_stop städar */
+    g_etwOn = TRUE;                           /* Set this even on failure so net_etw_stop can clean up. */
     if (st != ERROR_SUCCESS) {
         LeaveCriticalSection(&g_etwLock);
         net_etw_stop();
@@ -349,9 +349,9 @@ done:
     return st;
 }
 
-/* Namn på adresserna. I första hand det namn programmet själv slog upp (Windows DNS-cache,
-   t.ex. "rr4---sn-xxx.googlevideo.com"), annars omvänd DNS, annars bara IP-adressen. */
-typedef struct { BYTE used, v6, state, prio, scanned; BYTE addr[16]; WCHAR name[64]; } NameEnt;   /* state: 0 okänt, 1 slås upp, 2 klart */
+/* Prefer the name the application looked up in the Windows DNS cache, such as
+   rr4---sn-xxx.googlevideo.com. Fall back to reverse DNS, then to the IP address. */
+typedef struct { BYTE used, v6, state, prio, scanned; BYTE addr[16]; WCHAR name[64]; } NameEnt;   /* State: 0 = unknown, 1 = lookup in progress, 2 = complete. */
 static NameEnt g_names[NN_MAX];
 static int     g_nameCount;
 static SRWLOCK g_nameLock = SRWLOCK_INIT;
@@ -369,7 +369,7 @@ static void addr_str(const BYTE *addr, BOOL v6, WCHAR *out, int cap)
     if (!InetNtopW(v6 ? AF_INET6 : AF_INET, (PVOID)addr, out, (size_t)cap)) lstrcpynW(out, L"?", cap);
 }
 
-/* Anropas med g_nameLock låst */
+/* Caller holds g_nameLock. */
 static NameEnt *name_find(const BYTE *addr, BOOL v6)
 {
     for (int i = 0; i < g_nameCount; i++)
@@ -382,7 +382,7 @@ static NameEnt *name_add(const BYTE *addr, BOOL v6)
     NameEnt *n = name_find(addr, v6);
     if (n) return n;
     if (g_nameCount >= NN_MAX) {
-        if (g_rdnsBusy) return NULL;          /* töm inte medan en uppslagning skriver i tabellen */
+        if (g_rdnsBusy) return NULL;          /* Keep the table while a lookup is writing to it. */
         g_nameCount = 0;
     }
     n = &g_names[g_nameCount++];
@@ -395,7 +395,7 @@ static NameEnt *name_add(const BYTE *addr, BOOL v6)
 
 static void dns_cache_scanned(void);
 
-/* Går igenom DNS-cachen och ger namn åt de adresser som saknar ett. */
+/* Scan the DNS cache for addresses that still need names. */
 static void dns_cache_scan(void)
 {
     if (!g_dnsCacheTried) {
@@ -410,7 +410,7 @@ static void dns_cache_scan(void)
         if (e->type == DNS_TYPE_A) types[0] = DNS_TYPE_A;
         else if (e->type == DNS_TYPE_AAAA) types[0] = DNS_TYPE_AAAA;
         else if (e->type == DNS_TYPE_CNAME) { types[0] = DNS_TYPE_A; types[1] = DNS_TYPE_AAAA; }
-        BYTE prio = e->type == DNS_TYPE_CNAME ? 2 : 1;   /* första namnet i en CNAME-kedja är det programmet bad om */
+        BYTE prio = e->type == DNS_TYPE_CNAME ? 2 : 1;   /* The application requested the first name in the CNAME chain. */
         for (int t = 0; t < 2 && types[t] && e->name; t++) {
             PDNS_RECORD rec = NULL;
             if (DnsQuery_W(e->name, types[t], DNS_QUERY_NO_WIRE_QUERY | DNS_QUERY_NO_HOSTS_FILE, NULL, &rec, NULL) != 0)
@@ -440,7 +440,7 @@ static void dns_cache_scan(void)
     dns_cache_scanned();
 }
 
-/* Efter en genomgång av DNS-cachen: de som fortfarande saknar namn får prova omvänd DNS */
+/* After scanning the DNS cache, try reverse DNS for addresses that still need names. */
 static void dns_cache_scanned(void)
 {
     AcquireSRWLockExclusive(&g_nameLock);
@@ -475,7 +475,7 @@ static DWORD WINAPI rdns_work(LPVOID arg)
     NameEnt *n = name_find(j->addr, j->v6);
     if (n && n->state == 1) {
         if (ok) lstrcpynW(n->name, host, 64);
-        n->state = 2;                             /* tomt namn = visa IP-adressen */
+        n->state = 2;                             /* An empty name tells the UI to show the IP address. */
     }
     ReleaseSRWLockExclusive(&g_nameLock);
     InterlockedDecrement(&g_rdnsBusy);
@@ -483,7 +483,7 @@ static DWORD WINAPI rdns_work(LPVOID arg)
     return 0;
 }
 
-/* Namnet för en adress (eller IP-adressen tills vidare). Startar uppslagningar vid behov. */
+/* Return the name or, until it is known, the IP address. Start a lookup if needed. */
 static void net_host(const BYTE *addr, BOOL v6, WCHAR *out, int cap, BOOL *missing)
 {
     AcquireSRWLockExclusive(&g_nameLock);
@@ -495,7 +495,7 @@ static void net_host(const BYTE *addr, BOOL v6, WCHAR *out, int cap, BOOL *missi
     if (!have) addr_str(addr, v6, out, cap);
 }
 
-/* Omvänd DNS för de adresser som DNS-cachen inte kände till (högst fyra åt gången). */
+/* Run up to four concurrent reverse lookups for addresses missing from the DNS cache. */
 static void net_rdns_start(const BYTE *addr, BOOL v6)
 {
     if (!g_wsaOk || g_rdnsBusy >= 4) return;
@@ -519,16 +519,16 @@ static void net_rdns_start(const BYTE *addr, BOOL v6)
     ReleaseSRWLockExclusive(&g_nameLock);
 }
 
-/* Adresserna mellan intervallen. Hastigheten räknas över ett glidande fönster på några sekunder:
-   händelserna levereras i omgångar (ungefär en gång i sekunden) och hamnar inte alltid i rätt
-   intervall, så ett enskilt intervall kan visa noll och nästa det dubbla. */
+/* Track addresses across intervals and calculate rates over a sliding window of several seconds. ETW
+   delivers events in batches roughly once per second. A single interval could otherwise show zero
+   traffic and the next twice the actual rate. */
 #define NET_WIN 3
 typedef struct {
     BYTE    v6;
     BYTE    addr[16];
-    DWORD   pid;                         /* det program som drog mest mot adressen senast */
+    DWORD   pid;                         /* Application that most recently accounted for the most traffic to this address. */
     ULONG64 pidBytes;
-    ULONG64 down[NET_WIN], up[NET_WIN];  /* byte per intervall i fönstret */
+    ULONG64 down[NET_WIN], up[NET_WIN];  /* Bytes per interval in the window. */
     double  rDown, rUp;                  /* Mbit/s */
 } NetAddr;
 static NetAddr   g_addrs[NA_MAX];
@@ -563,7 +563,7 @@ void net_detail_sample(NetDetail *d)
         }
     }
 
-#ifdef RM_TEST   /* testbygge med RM_FAKE satt: påhittade värden för att se layouten utan administratör */
+#ifdef RM_TEST   /* A test build with RM_FAKE set uses sample data for checking the layout without administrator privileges. */
     if (GetEnvironmentVariableW(L"RM_FAKE", NULL, 0)) {
         static const WCHAR *hosts[] = { L"rr4---sn-a5mekn6d.googlevideo.com", L"a.rtmp.youtube.com",
                                         L"lb-140-82-112-21-iad.github.com", L"2a00:1450:400f:80d::200e" };
@@ -592,7 +592,7 @@ void net_detail_sample(NetDetail *d)
         return;
     }
 
-    /* Ta flödena sedan förra gången */
+    /* Collect the flows since the previous sample. */
     ULONGLONG now = GetTickCount64();
     if (g_netIntervals % 10 == 9) net_local_load();
     AcquireSRWLockExclusive(&g_flowLock);
@@ -602,7 +602,7 @@ void net_detail_sample(NetDetail *d)
     ReleaseSRWLockExclusive(&g_flowLock);
     double sec = g_flowSwapAt ? (double)(now - g_flowSwapAt) / 1000.0 : 0;
     g_flowSwapAt = now;
-    if (sec <= 0.2) return;                   /* första gången: mätningen har just börjat */
+    if (sec <= 0.2) return;                   /* The first call starts the sampling interval. */
 
     int slot = g_netIntervals % NET_WIN;
     g_winSec[slot] = sec;
@@ -617,7 +617,7 @@ void net_detail_sample(NetDetail *d)
         for (int k = 0; k < g_addrCount && !a; k++)
             if (g_addrs[k].v6 == f->v6 && memcmp(g_addrs[k].addr, f->addr, 16) == 0) a = &g_addrs[k];
         if (!a) {
-            if (g_addrCount >= NA_MAX) {      /* ersätt den med minst trafik i fönstret */
+            if (g_addrCount >= NA_MAX) {      /* Replace the entry with the least traffic in the window. */
                 int low = 0;
                 ULONG64 lowB = (ULONG64)-1;
                 for (int k = 0; k < g_addrCount; k++) {
@@ -638,7 +638,7 @@ void net_detail_sample(NetDetail *d)
         if (f->down + f->up > a->pidBytes) { a->pidBytes = f->down + f->up; a->pid = f->pid; }
     }
 
-    /* Mbit/s över fönstret; adresser utan trafik i hela fönstret släpps */
+    /* Calculate Mbit/s over the window and drop addresses with no traffic throughout it. */
     double winSec = 0;
     for (int w = 0; w < NET_WIN; w++) winSec += g_winSec[w];
     int n = 0;
@@ -671,7 +671,7 @@ void net_detail_sample(NetDetail *d)
 #endif
     d->ready = TRUE;
 
-    /* De största, minst ~2,5 kB/s */
+    /* Keep the busiest addresses above about 2.5 kB/s. */
     int pick[NET_TOP], np = 0;
     while (np < NET_TOP) {
         int best = -1;
@@ -703,7 +703,7 @@ void net_detail_sample(NetDetail *d)
     }
     d->nTop = np;
 
-    /* Okända namn: först DNS-cachen (högst var 3:e sekund), sedan omvänd DNS */
+    /* For unknown names, scan the DNS cache at most once every three seconds, then try reverse DNS. */
     if (missing && now - g_dnsScanAt > 3000) {
         g_dnsScanAt = now;
         dns_cache_scan();

@@ -1,12 +1,12 @@
 #include "rm.h"
 
 /* ------------------------------------------------------------------------- */
-/* Kärnvy: klicka på CPU så visas last (och temperatur) per logisk kärna. */
+/* Click CPU to show load and temperature per logical processor. */
 
 #define TIMER_POP  2
 
 static HWND      g_pop;
-static int       g_popKind;          /* 0 = CPU-kärnor, 1 = GPU, 2 = RAM, 3 = nätverk */
+static int       g_popKind;          /* 0 = CPU cores, 1 = GPU, 2 = RAM, 3 = network. */
 static LONG      g_popSeq;
 static ULONGLONG g_popClosedAt;
 static HFONT     g_popTitle, g_popMono, g_popBody;
@@ -15,7 +15,7 @@ static int       g_popCols, g_popRows, g_popCellW, g_popRowH, g_popPad, g_popTit
 static int       g_popLabelW, g_popValW, g_popTempW, g_popColGap, g_popMonoH, g_popTick, g_popNetRowH;
 static BOOL      g_popTemps;
 
-/* RelayBroadcasts färger */
+/* RelayBroadcast colors. */
 #define RB_PANEL       RGB(0x11, 0x13, 0x18)
 #define RB_LINE        RGB(0x1D, 0x21, 0x29)
 #define RB_LINE_STRONG RGB(0x28, 0x2E, 0x38)
@@ -63,7 +63,7 @@ static void pop_layout(void)
     if (g_popBody) DeleteObject(g_popBody);
     g_popTitle = create_font(FONT_SANS, 100, CLEARTYPE_QUALITY);
     g_popMono = create_font(FONT_MONO, 90, CLEARTYPE_QUALITY);
-    g_popBody = create_font(FONT_MONO, 95, CLEARTYPE_QUALITY);   /* programnamn */
+    g_popBody = create_font(FONT_MONO, 95, CLEARTYPE_QUALITY);   /* Application name. */
     if (g_popKind) {
         pop_layout_detail();
         return;
@@ -137,16 +137,16 @@ static COLORREF core_temp_color(LONG v)
     return pop_col(3);
 }
 
-/* ---- GPU-, RAM- och nätverksrutorna: en lista med rader ---- */
+/* GPU, RAM and network panels each display a list of rows. */
 
 enum { LN_BAR, LN_KV, LN_HEAD, LN_ITEM, LN_NOTE, LN_NETHEAD, LN_NET };
 typedef struct {
     int   type;
-    WCHAR label[64];       /* LN_NET: värdnamn eller IP-adress */
-    WCHAR value[32];       /* LN_NET: ned */
-    WCHAR right[16];       /* LN_HEAD: text till höger; LN_ITEM: antal processer; LN_NET: upp */
-    WCHAR sub[40];         /* LN_NET: programmet */
-    LONG  pct;             /* LN_BAR: % x10, < 0 = saknas */
+    WCHAR label[64];       /* LN_NET: host name or IP address. */
+    WCHAR value[32];       /* LN_NET: download. */
+    WCHAR right[16];       /* LN_HEAD: right-hand text. LN_ITEM: process count. LN_NET: upload. */
+    WCHAR sub[40];         /* LN_NET: application name. */
+    LONG  pct;             /* LN_BAR: percent in tenths. A negative value means unavailable. */
 } PopLine;
 #define MAX_POP_LINES 24
 
@@ -206,7 +206,7 @@ static void ln_net_bar(int *n, const WCHAR *label, LONG mbit, LONG pct)
     l->pct = pct == NOVAL ? 0 : pct;
 }
 
-/* Bygger raderna från senaste mätningen. Returnerar antalet. */
+/* Build rows from the latest sample and return the count. */
 static int build_lines(void)
 {
     int n = 0;
@@ -381,8 +381,8 @@ static void pop_layout_detail(void)
     g_popTitleH = tm.tmHeight + MulDiv(10, u, 96);
     g_popRowH = MulDiv(21, u, 96);
     g_popHeadH = g_popRowH + MulDiv(10, u, 96);
-    g_popNetRowH = g_popBodyH + g_popMonoH + MulDiv(8, u, 96);   /* adress + program under */
-    g_popW = MulDiv(g_popKind == 3 ? 400 : 320, u, 96);          /* plats för långa värdnamn */
+    g_popNetRowH = g_popBodyH + g_popMonoH + MulDiv(8, u, 96);   /* Address with the application underneath. */
+    g_popW = MulDiv(g_popKind == 3 ? 400 : 320, u, 96);          /* Leave room for long host names. */
 
     refresh_detail_lines();
 }
@@ -412,7 +412,7 @@ static void pop_paint_detail(HDC dc, int w)
     int barH = MulDiv(6, u, 96);
     int right = w - g_popPad;
 
-    /* Rubrik: namn till vänster (kortas med … vid behov), sammanfattning till höger */
+    /* Heading: name on the left, shortened with an ellipsis if needed, and summary on the right. */
     int subW = g_lnSub[0] ? text_w(dc, g_popMono, g_lnSub) : 0;
     int base = g_popPad + g_popTitleH - MulDiv(12, u, 96);
     text_clip(dc, g_popTitle, g_lnTitle, g_popPad, base - g_popTitleAsc,
@@ -421,7 +421,7 @@ static void pop_paint_detail(HDC dc, int w)
         text_at(dc, g_popMono, g_lnSub, right, base, TA_BASELINE | TA_RIGHT, pop_col(3));
     hline(dc, g_popPad, right, g_popPad + g_popTitleH - MulDiv(4, u, 96), pop_col(1));
 
-    /* Kolumnbredder från innehållet */
+    /* Derive column widths from their contents. */
     int labelW = 0, valW = 0, itemValW = 0;
     int netColW = text_w(dc, g_popMono, L"999.9");
     for (int i = 0; i < n; i++) {
@@ -435,7 +435,7 @@ static void pop_paint_detail(HDC dc, int w)
             netColW = max2(netColW, max2(text_w(dc, g_popMono, l->value), text_w(dc, g_popMono, l->right)));
         }
     }
-    int netDownR = right - netColW - MulDiv(14, u, 96);           /* högerkant för ned; upp längst till höger */
+    int netDownR = right - netColW - MulDiv(14, u, 96);           /* Right edge of the download column. Upload is at the far right. */
 
     int y = g_popPad + g_popTitleH + MulDiv(2, u, 96);
     for (int i = 0; i < n; i++) {
@@ -489,7 +489,7 @@ static void pop_paint_detail(HDC dc, int w)
             text_at(dc, g_popMono, l->right, right, ty, TA_RIGHT | TA_TOP, pop_col(3));
             break;
         case LN_NET: {
-            int hy = rowTop + MulDiv(3, u, 96);                    /* värdnamn överst, program under */
+            int hy = rowTop + MulDiv(3, u, 96);                    /* Host name on top, application underneath. */
             int vy = hy + (g_popBodyH - g_popMonoH) / 2;
             int avail = netDownR - netColW - MulDiv(14, u, 96) - g_popPad;
             text_clip(dc, g_popBody, l->label, g_popPad, hy, avail, g_popBodyH, pop_col(2));
@@ -618,7 +618,7 @@ LRESULT CALLBACK pop_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 RECT pr, mr = { 0, 0, 0, 0 };
                 GetCursorPos(&pt);
                 GetWindowRect(h, &pr);
-                if (g_hwnd) GetWindowRect(g_hwnd, &mr);   /* mätaren kan vara borta en stund när Utforskaren startas om */
+                if (g_hwnd) GetWindowRect(g_hwnd, &mr);   /* The meter may briefly disappear when Explorer restarts. */
                 if (!PtInRect(&pr, pt) && !PtInRect(&mr, pt)) {
                     pop_close();
                     return 0;
@@ -626,7 +626,7 @@ LRESULT CALLBACK pop_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             }
             if (g_popKind) {
                 LONG seq = get(&g_detSeq);
-                if (seq != g_popSeq) {                 /* ny mätning från detaljtråden */
+                if (seq != g_popSeq) {                 /* New sample from the detail thread. */
                     g_popSeq = seq;
                     int oldH = g_popH;
                     refresh_detail_lines();
@@ -657,7 +657,7 @@ LRESULT CALLBACK pop_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             InterlockedExchange(&g_detWant, 0);
             SetEvent(g_detEvent);
         }
-        if (g_popKind == 3) {                  /* nästa gång: börja om, visa inte den gamla listan */
+        if (g_popKind == 3) {                  /* Start over next time so the old list is not displayed. */
             EnterCriticalSection(&g_detLock);
             ZeroMemory(&g_netDet, sizeof g_netDet);
             LeaveCriticalSection(&g_detLock);
@@ -670,7 +670,8 @@ LRESULT CALLBACK pop_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
 }
 
-/* kind: 0 = CPU-kärnor, 1 = GPU, 2 = RAM, 3 = nätverk. Klick på samma block stänger, på ett annat byter ruta. */
+/* Kinds: 0 = CPU cores, 1 = GPU, 2 = RAM, 3 = network. Clicking the same block closes its panel.
+   Clicking another block switches panels. */
 void pop_toggle(int kind)
 {
     if (kind < 0 || kind > 3) return;

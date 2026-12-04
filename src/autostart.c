@@ -1,8 +1,8 @@
 #include "rm.h"
 
 /* ------------------------------------------------------------------------- */
-/* Autostart: som administratör via Schemaläggaren (inget UAC-fönster vid inloggning),
-   annars via HKCU\...\Run. */
+/* Use Task Scheduler for elevated logon startup without a UAC prompt, or the user's Run key for normal
+   startup. */
 
 /* Fail closed on junctions and custom writable ACLs inside Program Files.
    Only privileged owners and writers may control the path to an elevated image. */
@@ -281,7 +281,7 @@ BOOL autostart_set(BOOL on)
     return run_value_set(on) && removed;
 }
 
-/* Autostart under det gamla namnet (Resursmatare) flyttas till ResourceMonitor */
+/* Migrate autostart entries from the old Resursmatare name to ResourceMonitor. */
 static void migrate_old_autostart(void)
 {
     HKEY key = NULL;
@@ -298,8 +298,8 @@ static void migrate_old_autostart(void)
 
 void autostart_init(void)
 {
-    /* Autostartstatus (läses efter att mätaren syns).
-       Har autostart redan valts utan adminrättigheter och vi nu är admin: flytta den till Schemaläggaren. */
+    /* Read autostart state after showing the meter. If the user enabled autostart without elevation,
+       migrate it to Task Scheduler when running elevated. */
     g_taskExists = SUCCEEDED(scheduler_task(TASK_QUERY_NAMED, TASK_NAME, NULL));
     if (g_elevated && ((!g_taskExists && run_starts_this_copy()) || (g_taskExists && !protected_executable(g_exePath) &&
                         scheduler_task(TASK_MATCH_EXEC, TASK_NAME, NULL) == S_OK)))

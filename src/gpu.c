@@ -1,7 +1,7 @@
 #include "rm.h"
 
 /* ------------------------------------------------------------------------- */
-/* GPU via NVML (laddas dynamiskt – saknas den blir GPU-värdena bara "–") */
+/* Load NVML dynamically for GPU measurements. */
 
 typedef struct { unsigned int gpu, memory; } nvmlUtilization;
 typedef int (*nvmlInit_fn)(void);
@@ -11,8 +11,8 @@ typedef int (*nvmlGetTemp_fn)(void *, int, unsigned int *);
 typedef struct { unsigned long long total, free, used; } nvmlMemory;
 typedef int (*nvmlName_fn)(void *, char *, unsigned int);
 typedef int (*nvmlMem_fn)(void *, nvmlMemory *);
-typedef int (*nvmlU2_fn)(void *, unsigned int *, unsigned int *);   /* encoder/decoder: värde, period */
-typedef int (*nvmlU1_fn)(void *, unsigned int *);                   /* effekt, effektgräns, fläkt */
+typedef int (*nvmlU2_fn)(void *, unsigned int *, unsigned int *);   /* Encoder and decoder utilization and sampling period. */
+typedef int (*nvmlU1_fn)(void *, unsigned int *);                   /* Power, power limit and fan speed. */
 typedef int (*nvmlClk_fn)(void *, int, unsigned int *);
 
 static HMODULE          g_nvml;
@@ -44,7 +44,7 @@ static BOOL nv_init(void)
         p_nvmlGetHandle = LOADFN(g_nvml, nvmlGetHandle_fn, "nvmlDeviceGetHandleByIndex_v2");
         p_nvmlGetUtil   = LOADFN(g_nvml, nvmlGetUtil_fn, "nvmlDeviceGetUtilizationRates");
         p_nvmlGetTemp   = LOADFN(g_nvml, nvmlGetTemp_fn, "nvmlDeviceGetTemperature");
-        /* Bara för GPU-rutan – saknas någon visas just den raden inte */
+        /* Used only in the GPU panel. Omit a row if its reading is unavailable. */
         p_nvmlName       = LOADFN(g_nvml, nvmlName_fn, "nvmlDeviceGetName");
         p_nvmlMem        = LOADFN(g_nvml, nvmlMem_fn, "nvmlDeviceGetMemoryInfo");
         p_nvmlEnc        = LOADFN(g_nvml, nvmlU2_fn, "nvmlDeviceGetEncoderUtilization");
@@ -83,7 +83,7 @@ void gpu_sample(void)
         if (okU) gpu_fallback_load(FALSE);
         put(&g_gpuLoad, okU ? (double)u.gpu : gpu_fallback_load(TRUE));
         put(&g_gpuTemp, okT ? (double)t : NAN);
-        if (!okU && !okT && ++nvFails >= 5) {   /* t.ex. efter en drivrutinsomstart */
+        if (!okU && !okT && ++nvFails >= 5) {   /* For example, after a driver restart. */
             g_nvOk = FALSE;
             nvRetry = 5;
         } else if (okU || okT) {
@@ -95,8 +95,9 @@ void gpu_sample(void)
     }
 }
 
-/* GPU-last per process: samma PDH-räknare som Aktivitetshanteraren ("GPU Engine"). Instanserna
-   heter "pid_1234_luid_..._eng_0_engtype_3D"; en process last = dess mest belastade motor. */
+/* Per-process GPU load uses the same GPU Engine PDH counter as Task Manager. An instance name looks
+   like pid_1234_luid_..._eng_0_engtype_3D. A process's utilization is its busiest engine's
+   utilization. */
 
 GpuEngineQuery g_detailEngines;  /* owned by detail_thread */
 
@@ -260,7 +261,7 @@ void gpu_detail_sample(GpuDetail *d)
         if (load != NOVAL) d->load = (int)((load + 5) / 10);
     }
     gpu_top_sample(d);
-#ifdef RM_TEST   /* testbygge: påhittade värden för att se layouten utan NVIDIA-kort */
+#ifdef RM_TEST   /* Test build with sample data for checking the layout without an NVIDIA card. */
     static const WCHAR *names[] = { L"dwm", L"chrome", L"RelayBroadcast", L"Code" };
     static const double vals[] = { 23, 11.6, 6.2, 1 };
     d->nv = TRUE; lstrcpynW(d->name, L"GeForce RTX 4070 Ti SUPER", 64);

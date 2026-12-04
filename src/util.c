@@ -102,7 +102,7 @@ void fmt_gb(WCHAR *b, int cap, double gb)
 void fmt_mbit(WCHAR *b, int cap, double v)
 {
     if (cap <= 0) return;
-    if (v >= 0.0005 && v < 0.05) lstrcpynW(b, L"<0.1", cap);       /* lite trafik ska inte se ut som ingen */
+    if (v >= 0.0005 && v < 0.05) lstrcpynW(b, L"<0.1", cap);       /* Keep a little traffic visually distinct from no traffic. */
     else _snwprintf(b, cap, v < 99.95 ? L"%.1f" : L"%.0f", v < 0 ? 0.0 : v);
     b[cap - 1] = 0;
 }

@@ -51,17 +51,17 @@
 #define REG_RUN_KEY  L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define REG_RUN_NAME L"ResourceMonitor"
 #define TASK_NAME    L"ResourceMonitor"
-#define OLD_NAME     L"Resursmatare"      /* tidigare namn – autostart flyttas över */
+#define OLD_NAME     L"Resursmatare"      /* Previous name used when migrating autostart settings. */
 #define ARG_ADMIN    L"--admin"
 #define ARG_RUN_KEY  L"--from-run-key"
 
 #define TIMER_TICK   1
 #define TICK_MS      500
-#define TIMER_WATCH  3               /* värdfönstret: återskapa mätaren om den försvunnit med aktivitetsfältet */
+#define TIMER_WATCH  3               /* Ask the host to recreate the meter if it disappeared with the taskbar. */
 #define WATCH_MS     2000
 
-#define HOST_CLASS   L"ResourceMonitorWnd"   /* värdfönstret behåller det gamla namnet så att close_old_instances hittar det */
-#define BAR_CLASS    L"ResourceMonitorBar"   /* själva mätaren */
+#define HOST_CLASS   L"ResourceMonitorWnd"   /* Keep the old host class name so close_old_instances can find it. */
+#define BAR_CLASS    L"ResourceMonitorBar"   /* The meter window itself. */
 
 #ifndef WM_DPICHANGED_AFTERPARENT
 #define WM_DPICHANGED_AFTERPARENT 0x02E3
@@ -81,26 +81,26 @@
 typedef struct { WCHAR name[40]; int count; double value; } TopItem;
 typedef struct {
     BOOL    sampled;
-    BOOL    nv;                        /* NVML-data finns */
+    BOOL    nv;                        /* NVML data is available. */
     WCHAR   name[64];
-    int     load, memLoad, enc, dec;   /* %, -1 = saknas */
-    int     temp, fan;                 /* °C, %, -1 = saknas */
-    double  vramUsed, vramTotal;       /* GB, < 0 = saknas */
-    int     clkCore, clkMem;           /* MHz, -1 = saknas */
-    double  power, powerLimit;         /* W, < 0 = saknas */
-    BOOL    topOk;                     /* minst två PDH-mätningar gjorda */
-    BOOL    topNA;                     /* räknaren finns inte på den här datorn */
+    int     load, memLoad, enc, dec;   /* Percent, or -1 if unavailable. */
+    int     temp, fan;                 /* Degrees Celsius and percent, or -1 if unavailable. */
+    double  vramUsed, vramTotal;       /* GB. A negative value means unavailable. */
+    int     clkCore, clkMem;           /* MHz, or -1 if unavailable. */
+    double  power, powerLimit;         /* W. A negative value means unavailable. */
+    BOOL    topOk;                     /* At least two PDH samples have been collected. */
+    BOOL    topNA;                     /* This machine does not provide the counter. */
     int     nTop;
-    TopItem top[TOP_N];                /* GPU-% per program */
+    TopItem top[TOP_N];                /* GPU utilization per application, in percent. */
 } GpuDetail;
 typedef struct {
     BOOL    sampled;
     BOOL    valid;
-    double  installed;                 /* GB installerat (32), < 0 = okänt */
-    double  total, used, avail;        /* GB som Windows ser */
+    double  installed;                 /* Installed GB (e.g. 32). A negative value means unknown. */
+    double  total, used, avail;        /* GB visible to Windows. */
     double  commit, commitLimit, cached;
     int     nTop;
-    TopItem top[TOP_N];                /* GB privat arbetsminne per program */
+    TopItem top[TOP_N];                /* Private working set per application, in GB. */
 } RamDetail;
 typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } UStr;
 typedef struct {
@@ -133,13 +133,13 @@ typedef struct {
 typedef struct { WCHAR host[64]; WCHAR app[40]; double down, up; } NetItem;
 typedef struct {
     BOOL    sampled;
-    int     state;                       /* 0 = mäter, 1 = behöver administratör, 2 = fel */
+    int     state;                       /* 0 = sampling, 1 = administrator privileges required, 2 = error. */
     DWORD   err;
-    BOOL    ready;                       /* minst ett helt intervall mätt */
+    BOOL    ready;                       /* At least one complete interval has been sampled. */
     WCHAR   adapter[64];
-    double  link;                        /* Mbit/s, < 0 = okänd */
+    double  link;                        /* Mbit/s. A negative value means unknown. */
     int     nTop;
-    NetItem top[NET_TOP];                /* Mbit/s per adress */
+    NetItem top[NET_TOP];                /* Mbit/s per address. */
 } NetDetail;
 #define FONT_CAP L"RM Broadcast SemiBold"
 #define FONT_SUB L"RM Broadcast Medium"
