@@ -8,6 +8,11 @@ function Invoke-Setup([string]$Name) {
     $file = (Resolve-Path (Join-Path $Fixtures $Name)).Path
     $setup = Start-Process -FilePath $file -ArgumentList /S -PassThru -Wait
     if ($setup.ExitCode -ne 0) { throw "$Name failed: $($setup.ExitCode)" }
+    $log = Join-Path (Split-Path $exe) 'pawnio-test.ini'
+    if (!(Test-Path -LiteralPath $log)) { throw "$Name did not enter the driver section." }
+    Get-Content -LiteralPath $log | Write-Host
+    $expected = if ($Name -eq 'wrong-hash.exe') { 2 } else { 0 }
+    if (!(Select-String -Quiet -LiteralPath $log -Pattern "^ExitCode=$expected`$")) { throw "$Name verification result was unexpected." }
     if (!(Test-Path -LiteralPath $exe)) { throw "$Name did not install ResourceMonitor." }
     $task = Get-ScheduledTask -TaskName ResourceMonitor -TaskPath '\'
     if ($task.Principal.RunLevel -ne 'Highest' -or $task.Actions.Execute.Trim('"') -ine $exe) {

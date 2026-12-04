@@ -108,11 +108,20 @@ Section "PawnIO driver (CPU temperature)" SecPawnIO
   InitPluginsDir
   File "/oname=$PLUGINSDIR\FetchPawnIO.ps1" "FetchPawnIO.ps1"
   DetailPrint "Downloading and verifying PawnIO ${PAWNIO_VERSION} ..."
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\FetchPawnIO.ps1" -Uri "${PAWNIO_URL}" -OutputFile "$PLUGINSDIR\PawnIO_setup.exe" -ExpectedHash "${PAWNIO_SHA256}"'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\FetchPawnIO.ps1" -Uri "${PAWNIO_URL}" -OutputFile "$PLUGINSDIR\PawnIO_setup.exe" -ExpectedHash "${PAWNIO_SHA256}"'
   Pop $0
+  Pop $2
+  DetailPrint "$2"
+  !ifdef PAWNIO_INSTALL_TEST
+    WriteINIStr "$INSTDIR\pawnio-test.ini" Check ExitCode "$0"
+    WriteINIStr "$INSTDIR\pawnio-test.ini" Check Detail "$2"
+  !endif
   ${If} $0 == 0
     DetailPrint "Installing PawnIO ..."
     ExecWait '"$PLUGINSDIR\PawnIO_setup.exe" -install -silent' $1
+    !ifdef PAWNIO_INSTALL_TEST
+      WriteINIStr "$INSTDIR\pawnio-test.ini" Driver ExitCode "$1"
+    !endif
     ${If} $1 != 0
       ; Fall back to the interactive PawnIO installer
       ExecWait '"$PLUGINSDIR\PawnIO_setup.exe"'
