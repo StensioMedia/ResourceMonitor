@@ -2,9 +2,6 @@
 param([Parameter(Mandatory)][string]$Fixtures)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable hosted runner is required.' }
-$vendor = (Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -Name VendorIdentifier).VendorIdentifier
-if ($vendor -ne 'GenuineIntel') { throw "Setup requires an Intel test runner, found $vendor." }
-
 $exe = Join-Path $env:ProgramFiles 'ResourceMonitor\ResourceMonitor.exe'
 function Invoke-Setup([string]$Name) {
     $file = (Resolve-Path (Join-Path $Fixtures $Name)).Path

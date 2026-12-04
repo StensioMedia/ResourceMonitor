@@ -15,10 +15,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
       - run: |
           ./build.sh
-          mv dist/*-setup.exe build/valid.exe
           cd installer
-          makensis -V2 -DVERSION=0.0.0 -DPAWNIO_SHA256=incorrect ResourceMonitor.nsi
-          mv ../dist/*-setup.exe ../build/wrong-hash.exe
+          makensis -V2 -DVERSION=0.0.0 -DPAWNIO_INSTALL_TEST ResourceMonitor.nsi
+          mv ../dist/ResourceMonitor-0.0.0-setup.exe ../build/valid.exe
+          makensis -V2 -DVERSION=0.0.0 -DPAWNIO_INSTALL_TEST -DPAWNIO_SHA256=incorrect ResourceMonitor.nsi
+          mv ../dist/ResourceMonitor-0.0.0-setup.exe ../build/wrong-hash.exe
       - uses: actions/upload-artifact@v4
         with:
           name: pawnio-installer-tests

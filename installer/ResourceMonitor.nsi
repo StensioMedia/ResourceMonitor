@@ -140,7 +140,12 @@ Function .onInit
   SetRegView 64
 
   ; PawnIO is only offered for Intel CPUs that do not already have it
-  ReadRegStr $0 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "VendorIdentifier"
+  !ifdef PAWNIO_INSTALL_TEST
+    ; CI tests the optional driver section even if its disposable VM uses another CPU.
+    StrCpy $0 "GenuineIntel"
+  !else
+    ReadRegStr $0 HKLM "HARDWARE\DESCRIPTION\System\CentralProcessor\0" "VendorIdentifier"
+  !endif
   ClearErrors
   EnumRegValue $1 HKLM "SYSTEM\CurrentControlSet\Services\PawnIO" 0
   ${If} ${Errors}
