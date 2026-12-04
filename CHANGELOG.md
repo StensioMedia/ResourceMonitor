@@ -10,6 +10,7 @@ All notable changes to ResourceMonitor. Versions follow [semantic versioning](ht
 - AMD Family 17h/19h processors can report package temperature through PawnIO. GPU utilization falls back to Windows GPU engine counters.
 - The native application now builds from separate sampling, hardware, autostart and window modules.
 - GitHub Actions are pinned and checked by Dependabot. A draft WinGet manifest accompanies the 1.4.0 build.
+- Added a real-Windows release checklist for installation, sensors, display recovery and a 24-hour run.
 
 ## 1.3.2 – 2026-12-04
 
