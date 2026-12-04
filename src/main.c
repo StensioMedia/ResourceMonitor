@@ -40,6 +40,12 @@
 #include <dwmapi.h>
 #include <winioctl.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <taskschd.h>
+#include <wtsapi32.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <wbemidl.h>
 #include <psapi.h>
 #include <dwrite.h>
@@ -63,6 +69,7 @@
 #define TASK_NAME    L"ResourceMonitor"
 #define OLD_NAME     L"Resursmatare"      /* tidigare namn – autostart flyttas över */
 #define ARG_ADMIN    L"--admin"
+#define ARG_RUN_KEY  L"--from-run-key"
 
 #define TIMER_TICK   1
 #define TICK_MS      500
@@ -1836,57 +1843,156 @@ static DWORD WINAPI temp_thread(LPVOID unused)
 /* Autostart: som administratör via Schemaläggaren (inget UAC-fönster vid inloggning),
    annars via HKCU\...\Run. */
 
-static DWORD run_hidden(const WCHAR *cmdline)
+/* Fail closed on junctions and custom writable ACLs inside Program Files.
+   Only privileged owners and writers may control the path to an elevated image. */
+static BOOL privileged_sid(PSID sid, PSID installerSid)
 {
-    WCHAR buf[2048];
-    lstrcpynW(buf, cmdline, 2048);
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof si);
-    si.cb = sizeof si;
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    if (!CreateProcessW(NULL, buf, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
-        return (DWORD)-1;
-    WaitForSingleObject(pi.hProcess, 15000);
-    DWORD code = (DWORD)-1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return code;
+    return sid && (IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+                   IsWellKnownSid(sid, WinLocalSystemSid) || EqualSid(sid, installerSid));
 }
 
-static BOOL task_exists(void)
+static BOOL protected_component(const WCHAR *path, PSID installerSid)
 {
-    return run_hidden(L"schtasks.exe /Query /TN \"" TASK_NAME L"\"") == 0;
-}
-
-static void xml_escape(const WCHAR *in, WCHAR *out, size_t cap)
-{
-    size_t o = 0;
-    for (; *in && o + 6 < cap; in++) {
-        const WCHAR *rep = NULL;
-        if (*in == L'&') rep = L"&amp;";
-        else if (*in == L'<') rep = L"&lt;";
-        else if (*in == L'>') rep = L"&gt;";
-        if (rep) { while (*rep) out[o++] = *rep++; }
-        else out[o++] = *in;
+    HANDLE h = CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    BY_HANDLE_FILE_INFORMATION info;
+    PSID owner = NULL;
+    PACL acl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    BOOL ok = GetFileInformationByHandle(h, &info) &&
+              !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+              GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              &owner, NULL, &acl, NULL, &sd) == ERROR_SUCCESS &&
+              acl && privileged_sid(owner, installerSid);
+    const DWORD unsafe = GENERIC_WRITE | GENERIC_ALL | WRITE_OWNER | WRITE_DAC | DELETE |
+                         FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
+                         FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD;
+    for (DWORD i = 0; ok && i < acl->AceCount; i++) {
+        ACE_HEADER *header = NULL;
+        if (!GetAce(acl, i, (void **)&header)) { ok = FALSE; break; }
+        if (header->AceFlags & INHERIT_ONLY_ACE) continue;
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { ok = FALSE; break; }
+        ACCESS_ALLOWED_ACE *ace = (ACCESS_ALLOWED_ACE *)header;
+        if ((ace->Mask & unsafe) && !privileged_sid((PSID)&ace->SidStart, installerSid))
+            ok = FALSE;
     }
-    out[o] = 0;
+    LocalFree(sd);
+    CloseHandle(h);
+    return ok;
+}
+
+static BOOL protected_executable(const WCHAR *path)
+{
+    WCHAR full[MAX_PATH], root[MAX_PATH];
+    PWSTR known = NULL;
+    if (!path || !*path || PathIsRelativeW(path) || wcsstr(path, L"..") ||
+        FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, NULL, &known))) return FALSE;
+    DWORD rootLen = GetFullPathNameW(known, MAX_PATH, root, NULL);
+    CoTaskMemFree(known);
+    DWORD len = GetFullPathNameW(path, MAX_PATH, full, NULL);
+    if (!rootLen || rootLen >= MAX_PATH || !len || len >= MAX_PATH || len <= rootLen ||
+        CompareStringOrdinal(full, rootLen, root, rootLen, TRUE) != CSTR_EQUAL ||
+        full[rootLen] != L'\\' || !full[rootLen + 1]) return FALSE;
+    PSID installerSid = NULL;
+    /* NT SERVICE\TrustedInstaller */
+    if (!ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+                                &installerSid)) return FALSE;
+    BOOL ok = TRUE;
+    for (DWORD i = rootLen; ok && i <= len; i++) {
+        if (full[i] && full[i] != L'\\') continue;
+        WCHAR saved = full[i];
+        full[i] = 0;
+        ok = protected_component(full, installerSid);
+        full[i] = saved;
+    }
+    LocalFree(installerSid);
+    return ok;
+}
+
+enum TaskOperation { TASK_QUERY_NAMED, TASK_REMOVE_NAMED, TASK_REGISTER_NAMED };
+
+static HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WCHAR *xml)
+{
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return init;
+    ITaskService *service = NULL;
+    ITaskFolder *folder = NULL;
+    IRegisteredTask *task = NULL;
+    VARIANT empty;
+    VariantInit(&empty);
+    BSTR root = SysAllocString(L"\\");
+    BSTR taskName = SysAllocString(name);
+    BSTR definition = xml ? SysAllocString(xml) : NULL;
+    HRESULT hr = E_OUTOFMEMORY;
+    if (root && taskName && (!xml || definition))
+        hr = CoCreateInstance(&CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER,
+                              &IID_ITaskService, (void **)&service);
+    if (SUCCEEDED(hr)) hr = ITaskService_Connect(service, empty, empty, empty, empty);
+    if (SUCCEEDED(hr)) hr = ITaskService_GetFolder(service, root, &folder);
+    if (SUCCEEDED(hr)) {
+        switch (op) {
+        case TASK_QUERY_NAMED: hr = ITaskFolder_GetTask(folder, taskName, &task); break;
+        case TASK_REMOVE_NAMED: hr = ITaskFolder_DeleteTask(folder, taskName, 0); break;
+        case TASK_REGISTER_NAMED:
+            hr = ITaskFolder_RegisterTask(folder, taskName, definition, TASK_CREATE_OR_UPDATE,
+                                          empty, empty, TASK_LOGON_INTERACTIVE_TOKEN, empty, &task);
+            break;
+        }
+    }
+    if (task) IRegisteredTask_Release(task);
+    if (folder) ITaskFolder_Release(folder);
+    if (service) ITaskService_Release(service);
+    SysFreeString(definition);
+    SysFreeString(taskName);
+    SysFreeString(root);
+    if (SUCCEEDED(init)) CoUninitialize();
+    return hr;
+}
+
+static BOOL xml_escape(const WCHAR *in, WCHAR *out, size_t cap)
+{
+    size_t n = 0;
+    if (!cap) return FALSE;
+    for (; *in; in++) {
+        const WCHAR *entity = *in == L'&' ? L"&amp;" : *in == L'<' ? L"&lt;" :
+                              *in == L'>' ? L"&gt;" : NULL;
+        size_t count = entity ? wcslen(entity) : 1;
+        if (count >= cap - n) { out[0] = 0; return FALSE; }
+        if (entity) wmemcpy(out + n, entity, count);
+        else out[n] = *in;
+        n += count;
+    }
+    out[n] = 0;
+    return TRUE;
+}
+
+static BOOL session_account(WCHAR *user, size_t cap)
+{
+    WCHAR *name = NULL, *domain = NULL;
+    DWORD bytes;
+    BOOL ok = WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+                                          WTSUserName, &name, &bytes) && name && *name &&
+              WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+                                          WTSDomainName, &domain, &bytes) && domain;
+    if (ok) {
+        int n = swprintf(user, cap, L"%ls%ls%ls", domain, *domain ? L"\\" : L"", name);
+        ok = n > 0 && (size_t)n < cap;
+    }
+    if (domain) WTSFreeMemory(domain);
+    if (name) WTSFreeMemory(name);
+    return ok;
 }
 
 static BOOL task_create(void)
 {
-    WCHAR user[256], dom[128], name[128], exe[MAX_PATH * 2];
-    if (!GetEnvironmentVariableW(L"USERDOMAIN", dom, 128)) dom[0] = 0;
-    if (!GetEnvironmentVariableW(L"USERNAME", name, 128)) return FALSE;
-    if (dom[0]) _snwprintf(user, 256, L"%ls\\%ls", dom, name);
-    else lstrcpynW(user, name, 256);
-    user[255] = 0;
-    xml_escape(g_exePath, exe, MAX_PATH * 2);
-
-    static WCHAR xml[8192];
-    _snwprintf(xml, 8192,
+    WCHAR user[512], escapedUser[2560], exe[MAX_PATH * 5], xml[8192];
+    if (!g_elevated || !protected_executable(g_exePath) ||
+        !session_account(user, 512) || !xml_escape(user, escapedUser, 2560) ||
+        !xml_escape(g_exePath, exe, MAX_PATH * 5)) return FALSE;
+    int n = swprintf(xml, 8192,
         L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
         L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
         L"  <RegistrationInfo><Description>ResourceMonitor i aktivitetsfältet</Description></RegistrationInfo>\r\n"
@@ -1902,28 +2008,8 @@ static BOOL task_create(void)
         L"<RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun>"
         L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>\r\n"
         L"  <Actions Context=\"Author\"><Exec><Command>\"%ls\"</Command><Arguments>" ARG_ADMIN L"</Arguments></Exec></Actions>\r\n"
-        L"</Task>\r\n", user, user, exe);
-    xml[8191] = 0;
-
-    WCHAR tmp[MAX_PATH], path[MAX_PATH];
-    if (!GetTempPathW(MAX_PATH, tmp)) return FALSE;
-    _snwprintf(path, MAX_PATH, L"%lsresourcemonitor-task.xml", tmp);
-    path[MAX_PATH - 1] = 0;
-    HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
-    if (f == INVALID_HANDLE_VALUE) return FALSE;
-    DWORD wr;
-    WCHAR bom = 0xFEFF;
-    BOOL ok = WriteFile(f, &bom, sizeof bom, &wr, NULL) &&
-              WriteFile(f, xml, (DWORD)(wcslen(xml) * sizeof(WCHAR)), &wr, NULL);
-    CloseHandle(f);
-    if (!ok) { DeleteFileW(path); return FALSE; }
-
-    WCHAR cmd[MAX_PATH + 128];
-    _snwprintf(cmd, MAX_PATH + 128, L"schtasks.exe /Create /TN \"" TASK_NAME L"\" /XML \"%ls\" /F", path);
-    cmd[MAX_PATH + 127] = 0;
-    DWORD rc = run_hidden(cmd);
-    DeleteFileW(path);
-    return rc == 0;
+        L"</Task>\r\n", escapedUser, escapedUser, exe);
+    return n > 0 && n < 8192 && SUCCEEDED(scheduler_task(TASK_REGISTER_NAMED, TASK_NAME, xml));
 }
 
 static BOOL run_value_exists(void)
@@ -1934,12 +2020,11 @@ static BOOL run_value_exists(void)
 static void run_value_set(BOOL on)
 {
     HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_RUN_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS)
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_RUN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
         return;
     if (on) {
-        WCHAR cmd[MAX_PATH + 4];
-        _snwprintf(cmd, MAX_PATH + 4, L"\"%ls\"", g_exePath);
-        cmd[MAX_PATH + 3] = 0;
+        WCHAR cmd[MAX_PATH + 32];
+        swprintf(cmd, MAX_PATH + 32, L"\"%ls\" " ARG_RUN_KEY, g_exePath);
         RegSetValueExW(k, REG_RUN_NAME, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(WCHAR)));
     } else {
         RegDeleteValueW(k, REG_RUN_NAME);
@@ -1947,44 +2032,34 @@ static void run_value_set(BOOL on)
     RegCloseKey(k);
 }
 
-static BOOL g_taskExists;   /* cachas – schtasks tar en stund */
+static BOOL g_taskExists;
 
 static BOOL autostart_enabled(void)
 {
     return g_taskExists || run_value_exists();
 }
 
-static void autostart_set(BOOL on)
+static BOOL remove_task(void)
 {
-    if (on) {
-        if (g_elevated && task_create()) {
-            g_taskExists = TRUE;
-            run_value_set(FALSE);       /* annars startar en icke-admin-instans först och blockerar */
-        } else {
-            run_value_set(TRUE);
-        }
-    } else {
+    HRESULT hr = scheduler_task(TASK_QUERY_NAMED, TASK_NAME, NULL);
+    if (SUCCEEDED(hr)) hr = scheduler_task(TASK_REMOVE_NAMED, TASK_NAME, NULL);
+    g_taskExists = FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    return !g_taskExists;
+}
+
+static BOOL autostart_set(BOOL on)
+{
+    if (on && task_create()) {
+        g_taskExists = TRUE;
         run_value_set(FALSE);
-        if (g_taskExists) {
-            if (g_elevated) {
-                run_hidden(L"schtasks.exe /Delete /TN \"" TASK_NAME L"\" /F");
-            } else {
-                SHELLEXECUTEINFOW si;
-                ZeroMemory(&si, sizeof si);
-                si.cbSize = sizeof si;
-                si.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
-                si.lpVerb = L"runas";
-                si.lpFile = L"schtasks.exe";
-                si.lpParameters = L"/Delete /TN \"" TASK_NAME L"\" /F";
-                si.nShow = SW_HIDE;
-                if (ShellExecuteExW(&si) && si.hProcess) {
-                    WaitForSingleObject(si.hProcess, 15000);
-                    CloseHandle(si.hProcess);
-                }
-            }
-            g_taskExists = task_exists();
-        }
+        return TRUE;
     }
+    /* Remove obsolete elevated tasks before changing the Run entry. */
+    BOOL removed = remove_task();
+    if (on && !removed) return FALSE;
+    run_value_set(on);
+    if (!removed) return FALSE;
+    return run_value_exists() == on;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3649,6 +3724,8 @@ static void show_menu(void)
     HMENU m = CreatePopupMenu();
     if (!m) return;
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, g_tempStatus);
+    if (!g_elevated && !protected_executable(g_exePath))
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"CPU temperature: install ResourceMonitor or run as administrator");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (autostart_enabled() ? MF_CHECKED : 0), IDM_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_STRING | (g_hasPos ? 0 : MF_GRAYED), IDM_RESETPOS, L"Reset position");
@@ -3675,7 +3752,11 @@ static void show_menu(void)
     raise_if_covered();
 
     switch (cmd) {
-    case IDM_AUTOSTART: autostart_set(!autostart_enabled()); break;
+    case IDM_AUTOSTART:
+        if (!autostart_set(!autostart_enabled()))
+            MessageBoxW(owner, L"Could not update autostart. Run ResourceMonitor as administrator to change an existing elevated task.",
+                        APP_TITLE, MB_ICONWARNING | MB_OK);
+        break;
     case IDM_RESETPOS:  reset_position(); place(); break;
     case IDM_ELEVATE:   PostMessageW(owner, WM_APP + 1, 0, 0); break;
     case IDM_EXIT:      exit_app(); break;
@@ -3957,8 +4038,7 @@ static void migrate_old_autostart(void)
         RegCloseKey(k);
         had = TRUE;
     }
-    if (g_elevated && run_hidden(L"schtasks.exe /Query /TN \"" OLD_NAME L"\"") == 0) {
-        run_hidden(L"schtasks.exe /Delete /TN \"" OLD_NAME L"\" /F");
+    if (g_elevated && SUCCEEDED(scheduler_task(TASK_REMOVE_NAMED, OLD_NAME, NULL))) {
         had = TRUE;
     }
     if (had) {
@@ -3984,18 +4064,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
         return 0;
     }
     if (cmdLine && wcsstr(cmdLine, L"--autostart on")) {       /* installatören körs som admin */
-        if (!(g_elevated && task_create()))
-            run_value_set(TRUE);
-        else
-            run_value_set(FALSE);
-        return 0;
+        return autostart_set(TRUE) ? 0 : 1;
     }
-    if (cmdLine && wcsstr(cmdLine, L"--autostart off")) {
-        run_value_set(FALSE);
-        run_hidden(L"schtasks.exe /Delete /TN \"" TASK_NAME L"\" /F");
-        return 0;
-    }
-    if (!g_elevated && !askedForAdmin && pawnio_ready()) {
+    if (cmdLine && wcsstr(cmdLine, L"--autostart off"))
+        return autostart_set(FALSE) ? 0 : 1;
+    if (!g_elevated && !askedForAdmin && (!cmdLine || wcscmp(cmdLine, ARG_RUN_KEY)) && pawnio_ready()) {
         if (relaunch_elevated())
             return 0;
         diag("UAC nekades – kör vidare utan CPU-temperatur");
@@ -4080,10 +4153,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
     SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, NULL, zorder_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     SetWinEventHook(EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPEND, NULL, zorder_event, 0, 0, WINEVENT_OUTOFCONTEXT);
 
-    /* Autostartstatus (schtasks tar en stund – görs efter att mätaren syns).
+    /* Autostartstatus (läses efter att mätaren syns).
        Har autostart redan valts utan adminrättigheter och vi nu är admin: flytta den till Schemaläggaren. */
-    g_taskExists = task_exists();
-    if (g_elevated && !g_taskExists && run_value_exists())
+    g_taskExists = SUCCEEDED(scheduler_task(TASK_QUERY_NAMED, TASK_NAME, NULL));
+    if (g_elevated && ((!g_taskExists && run_value_exists()) || (g_taskExists && !protected_executable(g_exePath))))
         autostart_set(TRUE);
     migrate_old_autostart();
 
