@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Fixtures)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable hosted runner is required.' }
+$driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO'
 $exe = Join-Path $env:ProgramFiles 'ResourceMonitor\ResourceMonitor.exe'
 function Invoke-Setup([string]$Name) {
     $file = (Resolve-Path (Join-Path $Fixtures $Name)).Path
@@ -14,10 +15,11 @@ function Invoke-Setup([string]$Name) {
     }
 }
 
-if ((Get-Service PawnIO -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $exe)) {
+if ((Test-Path -LiteralPath $driverKey) -or (Test-Path -LiteralPath $exe)) {
     throw 'Test requires a clean machine.'
 }
 Invoke-Setup 'wrong-hash.exe'
-if (Get-Service PawnIO -ErrorAction SilentlyContinue) { throw 'Hash mismatch did not stop setup.' }
+if (Test-Path -LiteralPath $driverKey) { throw 'Hash mismatch did not stop setup.' }
 Invoke-Setup 'valid.exe'
-if (!(Get-Service PawnIO -ErrorAction SilentlyContinue)) { throw 'Verified PawnIO was not installed.' }
+if (!(Test-Path -LiteralPath $driverKey)) { throw 'Verified PawnIO was not installed.' }
+if ((Get-ItemPropertyValue -LiteralPath $driverKey -Name Type) -ne 1) { throw 'Expected a kernel driver.' }
