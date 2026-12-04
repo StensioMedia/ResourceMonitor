@@ -11,7 +11,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
       - run: |
           ./build.sh
@@ -20,7 +20,7 @@ jobs:
           mv ../dist/ResourceMonitor-0.0.0-setup.exe ../build/valid.exe
           makensis -V2 -DVERSION=0.0.0 -DPAWNIO_INSTALL_TEST -DPAWNIO_SHA256=incorrect ResourceMonitor.nsi
           mv ../dist/ResourceMonitor-0.0.0-setup.exe ../build/wrong-hash.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pawnio-installer-tests
           path: |
@@ -32,8 +32,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: pawnio-installer-tests
           path: fixtures

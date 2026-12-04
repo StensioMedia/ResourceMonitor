@@ -5,14 +5,11 @@ All notable changes to ResourceMonitor. Versions follow [semantic versioning](ht
 ## 1.4.0 – (ej släppt)
 
 - Elevated autostart now uses Task Scheduler directly and the signed-in account. Portable copies use a per-user Run entry.
-
 - The installer verifies the SHA-256 and Authenticode publisher of the pinned PawnIO 2.2.0 setup before running it.
-
 - Unit tests cover CPU load, network normalization, XML escaping and display formatting.
-
 - AMD Family 17h/19h processors can report package temperature through PawnIO. GPU utilization falls back to Windows GPU engine counters.
-
 - The native application now builds from separate sampling, hardware, autostart and window modules.
+- GitHub Actions are pinned and checked by Dependabot. A draft WinGet manifest accompanies the 1.4.0 build.
 
 ## 1.3.2 – 2026-12-04
 

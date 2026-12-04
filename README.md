@@ -7,13 +7,13 @@ A tiny, fast system meter that lives in the Windows taskbar, next to the clock.
 ![ResourceMonitor in the taskbar](docs/taskbar.png)
 
 - **CPU** load and package temperature
-- **GPU** load and temperature (NVIDIA)
+- **GPU** load on adapters with Windows GPU Engine counters, plus temperature on NVIDIA through NVML
 - **RAM** free
 - **System disk** free space
 - **Network** download ▼ and upload ▲ in Mbit/s
-- Click **CPU** to see the load (and temperature) of every core
-- Click **GPU** for core, memory bus, video encode/decode, VRAM, clocks, power,
-  fan and the apps using the GPU the most
+- Click **CPU** to see each core’s load and the available Intel per-core temperatures
+- Click **GPU** for engine load and the busiest apps. NVIDIA also provides memory bus,
+  video encode/decode, VRAM, clocks, power and fan data when available
 - Click **RAM** for memory in use, available, cached and committed, and the apps
   using the most memory
 - Click **Network** for the addresses using the most traffic right now – host
@@ -23,7 +23,7 @@ A tiny, fast system meter that lives in the Windows taskbar, next to the clock.
 
 ## Why
 
-Most hardware monitors are big apps or overlays. ResourceMonitor is one ~250 KB
+Most hardware monitors are big apps or overlays. ResourceMonitor is one ~260 KiB
 executable written in plain C against the Win32 API – no runtime, no framework,
 no background services. All sampling runs on worker threads, so the meter never
 freezes, even if a driver hangs. The detail views only collect data while they
@@ -31,13 +31,15 @@ are open. Typical memory use is a few MB.
 
 ## Install
 
+The hardware and autostart changes below apply to the unreleased 1.4.0 build. The Releases page lists the current signed version.
+
 1. Download `ResourceMonitor-x.y.z-setup.exe` from
    [Releases](../../releases/latest) and run it.
 2. Choose what to install:
    - **Start with Windows** – starts the meter when you sign in.
-   - **PawnIO driver** – needed for the CPU temperature (Intel CPUs). The
-     installer downloads the official signed driver from
-     [PawnIO](https://pawnio.eu) and runs its installer.
+   - **PawnIO driver** – reads Intel temperatures and package temperature on AMD families 17h and 19h.
+     The installer verifies the checksum and publisher of the pinned driver setup from
+     [PawnIO](https://pawnio.eu) before running it.
 
 Windows releases from 1.3.2 carry a timestamped signature from **Stensiö Media
 Enterprise AB**. To check a downloaded executable, open **Properties → Digital
@@ -66,19 +68,22 @@ get hot.
 
 Windows does not let normal programs read the CPU's temperature sensor – that
 takes a kernel driver. ResourceMonitor uses the signed, open-source
-[PawnIO](https://github.com/namazso/PawnIO) driver with its `IntelMSR` module
-(shipped next to the exe) and reads the package and per-core sensors directly.
+[PawnIO](https://github.com/namazso/PawnIO) driver and the signed module next to
+the executable. On Intel, `IntelMSR.bin` reads the package and supported
+per-core sensors. On AMD families 17h and 19h, `AMDFamily17.bin` reads package
+temperature (Tctl/Tdie), including model-specific cooling offsets.
 
-PawnIO only accepts programs running as administrator, so when the driver is
-installed ResourceMonitor runs elevated. With *Start with Windows* enabled it is
-started by a Task Scheduler logon task with highest privileges – no UAC prompt
-at sign-in.
+PawnIO requires administrator rights. With *Start with Windows* enabled, an
+installed copy in a protected Program Files directory can use a Task Scheduler
+logon task for the signed-in user. A portable copy in Downloads uses that
+user's Run entry and starts without elevation or a UAC prompt at sign-in.
+Install the meter in its default directory or use *Restart as administrator*
+for a session with direct sensor access. A manual launch retains its usual
+elevation prompt when PawnIO and a supported module are available.
 
-Without PawnIO, everything else works; the CPU temperature is shown as “–”.
-If [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
-is running, its value is used as a fallback.
-
-Currently Intel CPUs are supported for the temperature reading.
+Unavailable readings appear as “–”. On supported processors,
+[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+can also supply the temperature through WMI.
 
 ## Network view
 
@@ -88,8 +93,8 @@ app behind each one. It uses the same source as Windows Resource Monitor: the
 and UDP send and receive – so QUIC traffic (YouTube, Chrome) is included. The
 trace runs only while the view is open.
 
-ETW requires administrator rights. ResourceMonitor already runs elevated when
-PawnIO is installed; otherwise the view shows totals only.
+ETW requires administrator rights. An elevated session shows per-address traffic.
+A standard session shows totals only.
 
 Host names come from the Windows DNS cache – the name the app actually looked
 up – and otherwise from a reverse DNS lookup. Addresses without a name are
@@ -125,8 +130,8 @@ The GitHub Actions workflow builds the same artifacts on every push.
 | --- | --- |
 | CPU load | PDH `\Processor Information(_Total)\% Processor Utility` (same as Task Manager) |
 | Per-core load | `NtQuerySystemInformation(SystemProcessorPerformanceInformation)` |
-| CPU temperature | PawnIO + `IntelMSR` (`IA32_PACKAGE_THERM_STATUS`, `IA32_THERM_STATUS`, `TjMax`) |
-| GPU | NVIDIA NVML (`nvml.dll` from the display driver) |
+| CPU temperature | PawnIO with `IntelMSR` on Intel, or `AMDFamily17` on supported AMD processors |
+| GPU | NVIDIA NVML for load and temperature, or Windows GPU Engine counters for load |
 | GPU per app | PDH `\GPU Engine(*)\Utilization Percentage` (same as Task Manager) |
 | RAM | `GlobalMemoryStatusEx`, `GetPerformanceInfo` |
 | RAM per app | Private working set from `NtQuerySystemInformation(SystemProcessInformation)` |

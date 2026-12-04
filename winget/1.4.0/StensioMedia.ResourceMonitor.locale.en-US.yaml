@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: StensioMedia.ResourceMonitor
+PackageVersion: 1.4.0
+PackageLocale: en-US
+Publisher: Stensio Media
+PublisherUrl: https://github.com/StensioMedia
+PublisherSupportUrl: https://github.com/StensioMedia/ResourceMonitor/issues
+PackageName: ResourceMonitor
+PackageUrl: https://github.com/StensioMedia/ResourceMonitor
+License: MIT
+LicenseUrl: https://github.com/StensioMedia/ResourceMonitor/blob/main/LICENSE
+ShortDescription: A Windows taskbar meter for CPU, GPU, memory, disk space and network activity.
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: StensioMedia.ResourceMonitor
+PackageVersion: 1.4.0
+InstallerType: nullsoft
+Scope: machine
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    # Planned release URL. Confirm the final asset name before submitting to WinGet.
+    InstallerUrl: https://github.com/StensioMedia/ResourceMonitor/releases/download/v1.4.0/ResourceMonitor-1.4.0-setup.exe
+    # Replace the placeholder with the SHA-256 of the published, signed installer.
+    InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+ManifestType: installer
+ManifestVersion: 1.10.0
