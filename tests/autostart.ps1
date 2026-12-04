@@ -27,14 +27,44 @@ try {
     # Match the ownership of a protected installation, independent of the runner's default owner.
     & icacls.exe $folder /setowner '*S-1-5-32-544' /T
     if ($LASTEXITCODE) { throw 'Could not set test installation ownership.' }
+    $expectedSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     foreach ($attempt in 1..2) {
         Invoke-Autostart $installed on
         $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+        $identity = $task.Principal.UserId
+        $sid = if ($identity -like 'S-1-*') { $identity } else {
+            ([System.Security.Principal.NTAccount]$identity).Translate([System.Security.Principal.SecurityIdentifier]).Value
+        }
+        if ($sid -ne $expectedSid.Value) { throw "Unexpected principal $identity." }
         if ($task.Principal.RunLevel -ne 'Highest' -or
             $task.Actions.Execute.Trim('"') -ine $installed -or
             $task.Principal.LogonType -ne 'Interactive' -or (Get-RunValue)) {
             throw 'Unexpected installed autostart configuration.'
         }
+    }
+    # Merely opening a second copy must leave this installed registration alone.
+    $meter = Start-Process -FilePath $PortableExe -PassThru
+    try {
+        if (!$meter.WaitForInputIdle(10000)) { throw 'Meter did not initialize.' }
+        $installedTask = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+        if ($installedTask.Actions.Execute.Trim('"') -ine $installed -or (Get-RunValue)) {
+            throw 'Opening a portable copy took over installed autostart.'
+        }
+    } finally {
+        Start-Process -FilePath $PortableExe -ArgumentList '--quit' -Wait
+    }
+    # Recreate an elevated portable registration as written by 1.3.2.
+    $legacy = New-ScheduledTaskAction -Execute ('"{0}"' -f $PortableExe) -Argument '--admin'
+    Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $legacy -User $identity -RunLevel Highest -Force
+    $meter = Start-Process -FilePath $PortableExe -ArgumentList '--admin' -PassThru
+    try {
+        $deadline = (Get-Date).AddSeconds(30)
+        while (!(Get-RunValue) -and !$meter.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (!(Get-RunValue)) { throw 'Legacy elevated portable startup was not migrated.' }
+    } finally {
+        Start-Process -FilePath $PortableExe -ArgumentList '--quit' -Wait
     }
     Invoke-Autostart $PortableExe on
     if ((Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue) -or

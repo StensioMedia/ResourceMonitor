@@ -1912,7 +1912,33 @@ static BOOL protected_executable(const WCHAR *path)
     return ok;
 }
 
-enum TaskOperation { TASK_QUERY_NAMED, TASK_REMOVE_NAMED, TASK_REGISTER_NAMED };
+static BOOL task_starts_this_copy(IRegisteredTask *task)
+{
+    ITaskDefinition *definition = NULL;
+    IActionCollection *actions = NULL;
+    IAction *action = NULL;
+    IExecAction *exec = NULL;
+    BSTR command = NULL;
+    LONG count = 0;
+    BOOL matches = SUCCEEDED(IRegisteredTask_get_Definition(task, &definition)) &&
+        SUCCEEDED(ITaskDefinition_get_Actions(definition, &actions)) &&
+        SUCCEEDED(IActionCollection_get_Count(actions, &count)) && count == 1 &&
+        SUCCEEDED(IActionCollection_get_Item(actions, 1, &action)) &&
+        SUCCEEDED(IAction_QueryInterface(action, &IID_IExecAction, (void **)&exec)) &&
+        SUCCEEDED(IExecAction_get_Path(exec, &command)) && command;
+    if (matches) {
+        PathUnquoteSpacesW(command);
+        matches = CompareStringOrdinal(command, -1, g_exePath, -1, TRUE) == CSTR_EQUAL;
+    }
+    SysFreeString(command);
+    if (exec) IExecAction_Release(exec);
+    if (action) IAction_Release(action);
+    if (actions) IActionCollection_Release(actions);
+    if (definition) ITaskDefinition_Release(definition);
+    return matches;
+}
+
+enum TaskOperation { TASK_QUERY_NAMED, TASK_MATCH_EXEC, TASK_REMOVE_NAMED, TASK_REGISTER_NAMED };
 
 static HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WCHAR *xml)
 {
@@ -1935,6 +1961,10 @@ static HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WC
     if (SUCCEEDED(hr)) {
         switch (op) {
         case TASK_QUERY_NAMED: hr = ITaskFolder_GetTask(folder, taskName, &task); break;
+        case TASK_MATCH_EXEC:
+            hr = ITaskFolder_GetTask(folder, taskName, &task);
+            if (SUCCEEDED(hr) && !task_starts_this_copy(task)) hr = S_FALSE;
+            break;
         case TASK_REMOVE_NAMED: hr = ITaskFolder_DeleteTask(folder, taskName, 0); break;
         case TASK_REGISTER_NAMED:
             hr = ITaskFolder_RegisterTask(folder, taskName, definition, TASK_CREATE_OR_UPDATE,
@@ -1989,8 +2019,7 @@ static BOOL session_account(WCHAR *user, size_t cap)
 static BOOL task_create(void)
 {
     WCHAR user[512], escapedUser[2560], exe[MAX_PATH * 5], xml[8192];
-    if (!g_elevated || !protected_executable(g_exePath) ||
-        !session_account(user, 512) || !xml_escape(user, escapedUser, 2560) ||
+    if (!session_account(user, 512) || !xml_escape(user, escapedUser, 2560) ||
         !xml_escape(g_exePath, exe, MAX_PATH * 5)) return FALSE;
     int n = swprintf(xml, 8192,
         L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
@@ -2012,24 +2041,68 @@ static BOOL task_create(void)
     return n > 0 && n < 8192 && SUCCEEDED(scheduler_task(TASK_REGISTER_NAMED, TASK_NAME, xml));
 }
 
-static BOOL run_value_exists(void)
+/* Under alternate-credential UAC, HKCU belongs to the administrator. Resolve
+   the logged-in session's account just as we do for the scheduled task. */
+static LONG session_run_key(REGSAM access, BOOL create, HKEY *key)
 {
-    return RegGetValueW(HKEY_CURRENT_USER, REG_RUN_KEY, REG_RUN_NAME, RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
+    WCHAR user[512], domain[256], path[512];
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD sidSize = sizeof sid, domainSize = 256;
+    SID_NAME_USE use;
+    LPWSTR sidString = NULL;
+    if (!session_account(user, 512) ||
+        !LookupAccountNameW(NULL, user, sid, &sidSize, domain, &domainSize, &use) ||
+        !ConvertSidToStringSidW(sid, &sidString)) return ERROR_NO_SUCH_USER;
+    int n = swprintf(path, 512, L"%ls\\" REG_RUN_KEY, sidString);
+    LocalFree(sidString);
+    if (n <= 0 || n >= 512) return ERROR_INVALID_NAME;
+    if (create)
+        return RegCreateKeyExW(HKEY_USERS, path, 0, NULL, 0, access, NULL, key, NULL);
+    return RegOpenKeyExW(HKEY_USERS, path, 0, access, key);
 }
 
-static void run_value_set(BOOL on)
+static BOOL run_value_exists(void)
 {
-    HKEY k;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_RUN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
-        return;
+    HKEY key;
+    if (session_run_key(KEY_QUERY_VALUE, FALSE, &key) != ERROR_SUCCESS) return FALSE;
+    LONG rc = RegGetValueW(key, NULL, REG_RUN_NAME, RRF_RT_REG_SZ, NULL, NULL, NULL);
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+static BOOL run_starts_this_copy(void)
+{
+    HKEY key;
+    if (session_run_key(KEY_QUERY_VALUE, FALSE, &key) != ERROR_SUCCESS) return FALSE;
+    WCHAR command[MAX_PATH + 32];
+    DWORD bytes = sizeof command;
+    LONG rc = RegGetValueW(key, NULL, REG_RUN_NAME, RRF_RT_REG_SZ, NULL, command, &bytes);
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS) return FALSE;
+    int argc = 0;
+    WCHAR **argv = CommandLineToArgvW(command, &argc);
+    BOOL same = argv && argc >= 1 && CompareStringOrdinal(argv[0], -1, g_exePath, -1, TRUE) == CSTR_EQUAL;
+    LocalFree(argv);
+    return same;
+}
+
+static BOOL run_value_set(BOOL on)
+{
+    HKEY key;
+    LONG rc = session_run_key(KEY_SET_VALUE, on, &key);
+    if (rc != ERROR_SUCCESS) return !on && rc == ERROR_FILE_NOT_FOUND;
     if (on) {
         WCHAR cmd[MAX_PATH + 32];
-        swprintf(cmd, MAX_PATH + 32, L"\"%ls\" " ARG_RUN_KEY, g_exePath);
-        RegSetValueExW(k, REG_RUN_NAME, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(WCHAR)));
+        int n = swprintf(cmd, MAX_PATH + 32, L"\"%ls\" " ARG_RUN_KEY, g_exePath);
+        rc = n > 0 && n < MAX_PATH + 32 ?
+             RegSetValueExW(key, REG_RUN_NAME, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((n + 1) * sizeof(WCHAR))) :
+             ERROR_INVALID_DATA;
     } else {
-        RegDeleteValueW(k, REG_RUN_NAME);
+        rc = RegDeleteValueW(key, REG_RUN_NAME);
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
     }
-    RegCloseKey(k);
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
 }
 
 static BOOL g_taskExists;
@@ -2049,17 +2122,15 @@ static BOOL remove_task(void)
 
 static BOOL autostart_set(BOOL on)
 {
-    if (on && task_create()) {
+    if (on && g_elevated && protected_executable(g_exePath)) {
+        if (!task_create()) return FALSE;
         g_taskExists = TRUE;
-        run_value_set(FALSE);
-        return TRUE;
+        return run_value_set(FALSE);
     }
     /* Remove obsolete elevated tasks before changing the Run entry. */
     BOOL removed = remove_task();
     if (on && !removed) return FALSE;
-    run_value_set(on);
-    if (!removed) return FALSE;
-    return run_value_exists() == on;
+    return run_value_set(on) && removed;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4030,21 +4101,16 @@ static void close_old_instances(void)
 /* Autostart under det gamla namnet (Resursmatare) flyttas till ResourceMonitor */
 static void migrate_old_autostart(void)
 {
-    BOOL had = FALSE;
-    HKEY k;
-    if (RegGetValueW(HKEY_CURRENT_USER, REG_RUN_KEY, OLD_NAME, RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS &&
-        RegOpenKeyExW(HKEY_CURRENT_USER, REG_RUN_KEY, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
-        RegDeleteValueW(k, OLD_NAME);
-        RegCloseKey(k);
-        had = TRUE;
-    }
-    if (g_elevated && SUCCEEDED(scheduler_task(TASK_REMOVE_NAMED, OLD_NAME, NULL))) {
-        had = TRUE;
-    }
-    if (had) {
+    HKEY key = NULL;
+    BOOL oldRun = session_run_key(KEY_QUERY_VALUE | KEY_SET_VALUE, FALSE, &key) == ERROR_SUCCESS &&
+        RegGetValueW(key, NULL, OLD_NAME, RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
+    BOOL oldTask = g_elevated && SUCCEEDED(scheduler_task(TASK_QUERY_NAMED, OLD_NAME, NULL));
+    if ((oldRun || oldTask) && autostart_set(TRUE)) {
+        if (oldRun) RegDeleteValueW(key, OLD_NAME);
+        if (oldTask) scheduler_task(TASK_REMOVE_NAMED, OLD_NAME, NULL);
         diag("Autostart flyttad från det gamla namnet");
-        autostart_set(TRUE);
     }
+    if (key) RegCloseKey(key);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
@@ -4156,7 +4222,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
     /* Autostartstatus (läses efter att mätaren syns).
        Har autostart redan valts utan adminrättigheter och vi nu är admin: flytta den till Schemaläggaren. */
     g_taskExists = SUCCEEDED(scheduler_task(TASK_QUERY_NAMED, TASK_NAME, NULL));
-    if (g_elevated && ((!g_taskExists && run_value_exists()) || (g_taskExists && !protected_executable(g_exePath))))
+    if (g_elevated && ((!g_taskExists && run_starts_this_copy()) || (g_taskExists && !protected_executable(g_exePath) &&
+                        scheduler_task(TASK_MATCH_EXEC, TASK_NAME, NULL) == S_OK)))
         autostart_set(TRUE);
     migrate_old_autostart();
 
