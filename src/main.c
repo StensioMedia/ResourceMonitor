@@ -60,7 +60,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#define NOVAL LONG_MIN
+#include "util.h"
 
 #define APP_TITLE    L"ResourceMonitor"
 #define REG_APP_KEY  L"Software\\ResourceMonitor"
@@ -361,12 +361,9 @@ static void cores_sample(void)
     if (g_coresInit) {
         for (int i = 0; i < n; i++) {
             LONGLONG idle = g_curCores[i].IdleTime.QuadPart - g_prevCores[i].IdleTime.QuadPart;
-            LONGLONG total = (g_curCores[i].KernelTime.QuadPart + g_curCores[i].UserTime.QuadPart) -
-                             (g_prevCores[i].KernelTime.QuadPart + g_prevCores[i].UserTime.QuadPart);
-            double load = total > 0 ? 100.0 * (double)(total - idle) / (double)total : 0.0;
-            if (load < 0) load = 0;
-            if (load > 100) load = 100;
-            put(&g_coreLoad[i], load);
+            LONGLONG kernel = g_curCores[i].KernelTime.QuadPart - g_prevCores[i].KernelTime.QuadPart;
+            LONGLONG user = g_curCores[i].UserTime.QuadPart - g_prevCores[i].UserTime.QuadPart;
+            put(&g_coreLoad[i], core_load_percent(idle, kernel, user));
         }
         InterlockedExchange(&g_coreCount, n);
     }
@@ -397,13 +394,6 @@ static NET_IFINDEX net_default_if(void)
     if (GetBestInterfaceEx((struct sockaddr *)&a, &idx) == NO_ERROR)
         return idx;
     return 0;
-}
-
-static double log_bar(double mbit, double linkMbit)
-{
-    if (linkMbit < 10) linkMbit = 10;
-    double p = 100.0 * log10(1.0 + mbit) / log10(1.0 + linkMbit);
-    return p < 0 ? 0 : p > 100 ? 100 : p;
 }
 
 static void net_sample(void)
@@ -948,25 +938,6 @@ static BOOL        g_etwShutdown;        /* programmet avslutas – starta inte 
 static CRITICAL_SECTION g_etwLock;       /* start/stopp: detaljtråden och avslutet */
 
 static const GUID kKernelNetwork = { 0x7dd42a49, 0x5329, 0x4832, { 0x8d, 0xfd, 0x43, 0xd9, 0x79, 0x15, 0x3a, 0x88 } };
-
-/* IPv4 inbäddad i IPv6 (::ffff:1.2.3.4) blir vanlig IPv4 */
-static BOOL net_norm_addr(const BYTE *src, BOOL v6, BYTE *out, BYTE *outV6)
-{
-    static const BYTE mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
-    ZeroMemory(out, 16);
-    if (v6 && memcmp(src, mapped, 12) == 0) { src += 12; v6 = FALSE; }
-    if (v6) {
-        static const BYTE loop6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
-        static const BYTE zero6[16];
-        if (memcmp(src, loop6, 16) == 0 || memcmp(src, zero6, 16) == 0) return FALSE;
-        memcpy(out, src, 16);
-    } else {
-        if (src[0] == 127 || (src[0] | src[1] | src[2] | src[3]) == 0) return FALSE;   /* loopback, 0.0.0.0 */
-        memcpy(out, src, 4);
-    }
-    *outV6 = (BYTE)v6;
-    return TRUE;
-}
 
 /* Datorns egna adresser – trafik mellan dem räknas inte. Läses när loggningen startar och sedan
    var 10:e sekund (VPN, nya IPv6-adresser). Skyddas av g_flowLock. */
@@ -1982,23 +1953,6 @@ static HRESULT scheduler_task(enum TaskOperation op, const WCHAR *name, const WC
     return hr;
 }
 
-static BOOL xml_escape(const WCHAR *in, WCHAR *out, size_t cap)
-{
-    size_t n = 0;
-    if (!cap) return FALSE;
-    for (; *in; in++) {
-        const WCHAR *entity = *in == L'&' ? L"&amp;" : *in == L'<' ? L"&lt;" :
-                              *in == L'>' ? L"&gt;" : NULL;
-        size_t count = entity ? wcslen(entity) : 1;
-        if (count >= cap - n) { out[0] = 0; return FALSE; }
-        if (entity) wmemcpy(out + n, entity, count);
-        else out[n] = *in;
-        n += count;
-    }
-    out[n] = 0;
-    return TRUE;
-}
-
 static BOOL session_account(WCHAR *user, size_t cap)
 {
     WCHAR *name = NULL, *domain = NULL;
@@ -2755,28 +2709,6 @@ static COLORREF temp_text_color(const Palette *p, LONG v, int warn, int hot)
     return p->sub;
 }
 
-static void fmt_int(WCHAR *b, LONG v)
-{
-    if (v == NOVAL) lstrcpynW(b, L"–", 16);
-    else _snwprintf(b, 16, L"%ld", (long)((v + 5) / 10));
-    b[15] = 0;
-}
-
-static void fmt_temp(WCHAR *b, LONG v)
-{
-    if (v == NOVAL) lstrcpynW(b, L"–°", 16);
-    else _snwprintf(b, 16, L"%ld°", (long)((v + 5) / 10));
-    b[15] = 0;
-}
-
-static void fmt_dec(WCHAR *b, LONG v)   /* x10 → "13,7"; från 1000 utan decimal */
-{
-    if (v == NOVAL) lstrcpynW(b, L"–", 16);
-    else if (v < 10000) _snwprintf(b, 16, L"%ld.%ld", (long)(v / 10), (long)(v % 10));
-    else _snwprintf(b, 16, L"%ld", (long)((v + 5) / 10));
-    b[15] = 0;
-}
-
 static void render(void)
 {
     if (!g_hwnd || !ensure_buffers(g_w, g_h))
@@ -2810,13 +2742,13 @@ static void render(void)
     else if (disk < 10000) _snwprintf(vDisk, 16, L"%ld", (long)((disk + 5) / 10));          /* 412 GB */
     else { LONG tb = (disk + 512) / 1024; _snwprintf(vDisk, 16, L"%ld.%ld", (long)(tb / 10), (long)(tb % 10)); diskUnit = L"TB"; }
     vDisk[15] = 0;
-    fmt_int(vCpu, cpu);
-    fmt_int(vGpu, gpu);
-    fmt_dec(vRam, ram);
-    fmt_dec(vDown, down);
-    fmt_dec(vUp, up);
-    fmt_temp(tCpu, cpuT);
-    fmt_temp(tGpu, gpuT);
+    fmt_int(vCpu, ARRAYSIZE(vCpu), cpu);
+    fmt_int(vGpu, ARRAYSIZE(vGpu), gpu);
+    fmt_dec(vRam, ARRAYSIZE(vRam), ram);
+    fmt_dec(vDown, ARRAYSIZE(vDown), down);
+    fmt_dec(vUp, ARRAYSIZE(vUp), up);
+    fmt_temp(tCpu, ARRAYSIZE(tCpu), cpuT);
+    fmt_temp(tGpu, ARRAYSIZE(tGpu), gpuT);
 
     HDC dc = g_maskDC;
     int sfx = MulDiv(2, (int)g_dpi, 96);
@@ -3177,15 +3109,6 @@ static PopLine *ln_add(int *n, int type, const WCHAR *label)
     return l;
 }
 
-static void fmt_gb(WCHAR *b, int cap, double gb)
-{
-    if (gb < 0) lstrcpynW(b, L"–", cap);
-    else if (gb < 1.0) _snwprintf(b, cap, L"%d MB", (int)(gb * 1024.0 + 0.5));
-    else if (gb < 100.0) _snwprintf(b, cap, L"%.1f GB", gb);
-    else _snwprintf(b, cap, L"%.0f GB", gb);
-    b[cap - 1] = 0;
-}
-
 static void ln_bar(int *n, const WCHAR *label, int pct)
 {
     PopLine *l = ln_add(n, LN_BAR, label);
@@ -3214,13 +3137,6 @@ static void ln_items(int *n, const TopItem *top, int count, BOOL gpu)
     }
 }
 
-static void fmt_mbit(WCHAR *b, int cap, double v)
-{
-    if (v >= 0.0005 && v < 0.05) lstrcpynW(b, L"<0.1", cap);       /* lite trafik ska inte se ut som ingen */
-    else _snwprintf(b, cap, v < 99.95 ? L"%.1f" : L"%.0f", v < 0 ? 0.0 : v);
-    b[cap - 1] = 0;
-}
-
 static void ln_net_bar(int *n, const WCHAR *label, LONG mbit, LONG pct)
 {
     PopLine *l = ln_add(n, LN_BAR, label);
@@ -3229,7 +3145,7 @@ static void ln_net_bar(int *n, const WCHAR *label, LONG mbit, LONG pct)
         return;
     }
     WCHAR v[16];
-    fmt_dec(v, mbit);
+    fmt_dec(v, ARRAYSIZE(v), mbit);
     _snwprintf(l->value, 32, L"%ls Mbit/s", v);
     l->value[31] = 0;
     l->pct = pct == NOVAL ? 0 : pct;
@@ -3333,8 +3249,8 @@ static int build_lines(void)
         lstrcpynW(g_lnTitle, L"Network", 64);
         if (down != NOVAL && up != NOVAL) {
             WCHAR a[16], c[16];
-            fmt_dec(a, down);
-            fmt_dec(c, up);
+            fmt_dec(a, ARRAYSIZE(a), down);
+            fmt_dec(c, ARRAYSIZE(c), up);
             _snwprintf(g_lnSub, 48, L"%ls down · %ls up", a, c);
             g_lnSub[47] = 0;
         }
@@ -3563,8 +3479,8 @@ static void pop_paint(HWND h, HDC target)
     text_at(dc, g_popTitle, L"CPU cores", g_popPad, base, TA_BASELINE | TA_LEFT, pop_col(2));
     LONG tot = get(&g_cpuLoad), t = get(&g_cpuTemp);
     WCHAR p[16], tt[16];
-    fmt_int(p, tot);
-    fmt_temp(tt, t);
+    fmt_int(p, ARRAYSIZE(p), tot);
+    fmt_temp(tt, ARRAYSIZE(tt), t);
     if (t == NOVAL) _snwprintf(buf, 64, L"%d threads · %ls%%", n, p);
     else _snwprintf(buf, 64, L"%d threads · %ls%% · %lsC", n, p, tt);
     buf[63] = 0;
@@ -3601,7 +3517,7 @@ static void pop_paint(HWND h, HDC target)
         text_at(dc, g_popMono, buf, vx, ty, TA_RIGHT | TA_TOP, v >= 900 ? RB_ERROR : pop_col(2));
         if (g_popTemps) {
             LONG ct = get(&g_coreTemp[i]);
-            fmt_temp(buf, ct);
+            fmt_temp(buf, ARRAYSIZE(buf), ct);
             text_at(dc, g_popMono, buf, x + g_popCellW, ty, TA_RIGHT | TA_TOP, core_temp_color(ct));
         }
     }

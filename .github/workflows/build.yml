@@ -18,11 +18,13 @@ jobs:
         run: |
           VERSION=$(cat VERSION)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF#refs/tags/v}"; fi
-          RM_ARCH_TEST=1 ./build.sh "$VERSION"
+          RM_ARCH_TEST=1 RM_TESTS=1 ./build.sh "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: architecture-test
-          path: build/architecture.exe
+          path: |
+            build/architecture.exe
+            build/util_tests.exe
       - uses: actions/upload-artifact@v4
         with:
           name: ResourceMonitor
@@ -36,6 +38,7 @@ jobs:
         with:
           name: architecture-test
       - run: ./architecture.exe
+      - run: ./util_tests.exe
       - uses: actions/download-artifact@v4
         with:
           name: ResourceMonitor
