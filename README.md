@@ -120,7 +120,7 @@ Cross-compiles from Linux or WSL with MinGW-w64 and NSIS:
 
 ```bash
 sudo apt install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
-./build.sh 1.3.2          # → dist/ResourceMonitor.exe and dist/ResourceMonitor-1.3.2-setup.exe
+./build.sh                # reads VERSION; builds dist/ResourceMonitor.exe and dist/ResourceMonitor-1.4.0-setup.exe
 RM_DIAG=1 ./build.sh      # troubleshooting build: writes diagnos.txt next to the exe
 ```
 
