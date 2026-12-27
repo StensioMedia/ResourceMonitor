@@ -670,6 +670,29 @@ LRESULT CALLBACK pop_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
 }
 
+/* Only the UI thread requests panels. The worker reads g_detWant before its first wait,
+   so publish the initial request before starting it and signal only on subsequent requests. */
+static BOOL request_detail(int kind)
+{
+    if (g_detEvent) {
+        InterlockedExchange(&g_detWant, kind);
+        SetEvent(g_detEvent);
+        return TRUE;
+    }
+    g_detEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!g_detEvent) return FALSE;
+    InterlockedExchange(&g_detWant, kind);
+    HANDLE worker = CreateThread(NULL, 0, detail_thread, NULL, 0, NULL);
+    if (!worker) {
+        InterlockedExchange(&g_detWant, 0);
+        CloseHandle(g_detEvent);
+        g_detEvent = NULL;
+        return FALSE;
+    }
+    CloseHandle(worker);
+    return TRUE;
+}
+
 /* Kinds: 0 = CPU cores, 1 = GPU, 2 = RAM, 3 = network. Clicking the same block closes its panel.
    Clicking another block switches panels. */
 void pop_toggle(int kind)
@@ -686,8 +709,7 @@ void pop_toggle(int kind)
     g_popKind = kind;
     if (kind) {
         g_popSeq = get(&g_detSeq);
-        InterlockedExchange(&g_detWant, kind);
-        SetEvent(g_detEvent);
+        if (!request_detail(kind)) return;
     }
 
     pop_layout();
@@ -711,7 +733,7 @@ void pop_toggle(int kind)
                             x, y, w, h, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_pop) {
         InterlockedExchange(&g_detWant, 0);
-        SetEvent(g_detEvent);
+        if (kind) SetEvent(g_detEvent);
         return;
     }
 

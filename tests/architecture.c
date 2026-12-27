@@ -91,6 +91,26 @@ int wmain(void)
     assert(g_lines[0].type == LN_BAR);
     pop_close();
     assert(!g_pop && get(&g_detWant) == 0 && WaitForSingleObject(g_detEvent, 0) == WAIT_OBJECT_0);
+    /* With no simulated collector, only the first non-CPU panel needs a worker. */
+    CloseHandle(g_detEvent);
+    g_detEvent = NULL;
+    g_popClosedAt = 0;
+    pop_toggle(0);
+    assert(g_pop && !g_detEvent);
+    pop_close();
+    g_popClosedAt = 0;
+    LONG before = get(&g_detSeq);
+    pop_toggle(2);
+    assert(g_pop && g_detEvent);
+    HANDLE event = g_detEvent;
+    for (int i = 0; i < 100 && get(&g_detSeq) == before; ++i) Sleep(50);
+    assert(get(&g_detSeq) != before);
+    pop_close();
+    g_popClosedAt = 0;
+    pop_toggle(2);
+    assert(g_pop && g_detEvent == event);
+    pop_close();
+    puts("PASS: lazy detail worker startup and reuse");
     puts("PASS: layout invalidation, asynchronous detail view, repaint snapshot and collector wakeup");
     return 0;
 }

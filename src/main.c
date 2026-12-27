@@ -544,11 +544,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show)
     InitializeCriticalSection(&g_detLock);
     InitializeCriticalSection(&g_etwLock);
     if (g_elevated) net_etw_stop_leftover();
-    g_detEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
-    HANDLE t3 = g_detEvent ? CreateThread(NULL, 0, detail_thread, NULL, 0, NULL) : NULL;
     if (t1) CloseHandle(t1);
     if (t2) CloseHandle(t2);
-    if (t3) CloseHandle(t3);
 
 #ifdef RM_TEST
     { WCHAR e[8]; if (GetEnvironmentVariableW(L"RM_POP", e, 8)) PostMessageW(g_hwnd, WM_APP + 9, (WPARAM)_wtoi(e), 0); }
